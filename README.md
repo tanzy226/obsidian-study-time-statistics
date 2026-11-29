@@ -6,7 +6,7 @@ See where your reading time goes without leaving Obsidian. Study Time Statistics
 
 The plugin keeps its records local, needs no account, and does not upload study data. You can review sessions, set goals, and optionally log how much you read.
 
-[Install](#installation) · [Open the dashboard](#open-the-dashboard) · [What's new in 3.0.1](.github/release-notes/3.0.1.md) · [Release roadmap](ROADMAP.md)
+[Install](#installation) · [Open the dashboard](#open-the-dashboard) · [3.0.2 release notes](.github/release-notes/3.0.2.md) · [Release roadmap](ROADMAP.md)
 
 ![Actual Study Time Statistics analytics overview with private note details excluded](assets/analytics-overview-2026-10-02.png)
 
@@ -128,7 +128,7 @@ The codebase is derived from [AstraDev's open-source Obsidian time tracker](http
 
 Study Time Statistics（学习时间统计）记录 Obsidian 笔记和 PDF 的阅读时长与打开次数。你可以在笔记里查看即时统计，也可以在仪表盘里看趋势、热力图和库内排行，按日期或文件夹查找阅读记录。统计条可放在顶部、底部或隐藏，不改写笔记原文。
 
-3.0.1 重点保护已有记录：如果无法安全合并快照或修正会话，插件会停止操作，而不是改动无法核对的历史。见 [3.0.1 更新说明](.github/release-notes/3.0.1.md)及[完整中文说明](README_zh.md)。
+3.0.1 重点保护已有记录：如果无法安全合并快照或修正会话，插件会停止操作，而不是改动无法核对的历史。[3.0.2](.github/release-notes/3.0.2.md) 只修复构建时的依赖安装，不改变计时或数据处理。见[完整中文说明](README_zh.md)。
 
 上方图片是 2026-10-02 从实际 Obsidian 界面直接裁切的截图，显示当时 **87 篇已读笔记、200 次打开、累计 3 小时 45 分钟**。截图来自当时尚未公开发布的 3.0.0 开发版；截取时公开最新版为 2.2.0，部分控件可能不同。公开图片仅展示汇总数据，没有笔记标题、路径、文件夹或正文。
 

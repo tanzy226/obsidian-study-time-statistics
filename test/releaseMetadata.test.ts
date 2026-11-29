@@ -6,12 +6,15 @@ const root = new URL("../", import.meta.url);
 const read = (path: string) => readFileSync(new URL(path, root), "utf8");
 const manifest = JSON.parse(read("manifest.json"));
 const packageJson = JSON.parse(read("package.json"));
+const packageLock = JSON.parse(read("package-lock.json"));
 const versions = JSON.parse(read("versions.json"));
 
 test("release metadata is internally consistent", () => {
 	assert.equal(manifest.id, "study-time-statistics");
 	assert.equal(manifest.name, "Study Time Statistics");
 	assert.equal(manifest.version, packageJson.version);
+	assert.equal(packageLock.version, manifest.version);
+	assert.equal(packageLock.packages[""].version, manifest.version);
 	assert.equal(versions[manifest.version], manifest.minAppVersion);
 	assert.equal(manifest.isDesktopOnly, false);
 });
