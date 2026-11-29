@@ -1,7 +1,7 @@
 {
 	"id": "study-time-statistics",
 	"name": "Study Time Statistics",
-	"version": "3.0.1",
+	"version": "3.0.2",
 	"minAppVersion": "1.13.0",
 	"description": "Track reading time and sessions for notes and PDFs, with local trends, heatmaps, rankings, and optional reading coverage.",
 	"author": "tanzy226",

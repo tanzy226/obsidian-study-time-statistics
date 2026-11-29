@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.2
+
+- Fixed clean dependency installation with npm 11 and added an install check to catch lockfile incompatibilities before release.
+- No changes to tracking, statistics, or stored data. See the [3.0.2 release notes](.github/release-notes/3.0.2.md).
+
 ## 3.0.1
 
 - Added safeguards for local snapshot merges, session corrections, backup retention, and restores. See the [3.0.1 release notes](.github/release-notes/3.0.1.md) for details.

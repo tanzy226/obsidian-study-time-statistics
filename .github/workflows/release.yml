@@ -22,7 +22,10 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
+      - name: Verify a clean install with npm 11
+        run: npm exec --yes --package=npm@11.21.3 -- npm ci
+      - name: Install with the bundled npm
+        run: npm ci
       - run: npm run build
       - run: npm test
       - run: npm audit
