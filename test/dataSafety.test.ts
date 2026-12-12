@@ -4,6 +4,7 @@ import type {Plugin} from "obsidian";
 import {PluginDataManager} from "../src/core/pluginDataManager";
 import {DataSafetyError, type DataSafetyReason} from "../src/core/dataSafetyError";
 import {localDateKey} from "../src/util/timeBuckets";
+import {inspectDataHealth} from "../src/util/dataHealth";
 
 function fixture(data: unknown = {readData: {}, dailyData: {}}) {
 	const store = {
@@ -228,4 +229,158 @@ test("an invalid automatic session is rejected without poisoning the stored trac
 	await manager.recordFileOpened("B.md", "b", start + 3000);
 	assert.equal(manager.getReadRecord("A.md")?.duration, 1000);
 	assert.equal(manager.getReadRecord("B.md")?.openCount, 1);
+});
+
+const note = {fileId: "a", filePath: "A.md"};
+
+test("temporary file disappearance never restarts the tracker with empty history", async () => {
+	const {manager, store} = fixture(null);
+	await manager.loadData();
+	await manager.recordFileOpened("A.md", "a", start);
+	await manager.addTrackedTime("A.md", "a", 60_000, start + 60_000);
+	const original = structuredClone(store.raw);
+	store.raw = null;
+	await manager.loadData();
+	assert.equal(manager.getWriteProtection()?.reason, "unreadable");
+	assert.equal(manager.getReadRecord("A.md")?.duration, 60_000);
+	await assert.rejects(manager.addTrackedTime("A.md", "a", 6000, start + 66_000), reason("unreadable"));
+	assert.equal(store.writes, 2);
+	store.raw = original;
+	await manager.addTrackedTime("A.md", "a", 6000, start + 66_000);
+	assert.equal(manager.getReadRecord("A.md")?.duration, 66_000);
+	assert.equal(manager.getWriteProtection(), undefined);
+});
+
+test("ordinary writes reject external replacements before or during a tick, then permit a safe retry", async () => {
+	for (const duringRead of [false, true]) {
+		const {manager, store} = fixture();
+		await manager.recordFileOpened("A.md", "a", start);
+		const read = store.loadData;
+		const peer = fixture(store.raw);
+		await peer.manager.createManualSession({fileId: "b", filePath: "B.md", openedAt: start, duration: 180_000});
+		if (duringRead) {
+			store.loadData = async () => {
+				const raw = await read();
+				store.raw = structuredClone(peer.store.raw);
+				store.loadData = read;
+				return raw;
+			};
+		} else store.raw = structuredClone(peer.store.raw);
+		await assert.rejects(manager.addTrackedTime("A.md", "a", 6000, start + 6000), reason("changed"));
+		assert.equal(store.writes, 1);
+		assert.deepEqual(store.raw, peer.store.raw);
+		assert.equal(manager.getReadRecord("B.md")?.duration, 180_000);
+		await manager.addTrackedTime("A.md", "a", 6000, start + 6000);
+		assert.equal(manager.getReadRecord("A.md")?.duration, 6000);
+		assert.equal(manager.getReadRecord("B.md")?.duration, 180_000);
+	}
+});
+
+test("a stale timer cannot reassign a different note's ID or attach an orphan session", async () => {
+	const {manager, store} = fixture();
+	await manager.recordFileOpened("A.md", "new", start);
+	const prior = structuredClone(store.raw);
+	await assert.rejects(manager.addTrackedTime("A.md", "old", 1000, start + 1000), reason("changed"));
+	await assert.rejects(manager.addTrackedTime("B.md", "old", 1000, start + 1000), reason("changed"));
+	await assert.rejects(manager.recordCompletedSession({...note, id: "old", openedAt: start, closedAt: start + 1000,
+		duration: 1000, source: "automatic", createdAt: start, updatedAt: start + 1000}), reason("changed"));
+	assert.deepEqual(store.raw, prior);
+});
+
+test("repair refuses to subtract a list duplicate not included in all aggregates", async () => {
+	const first = {...note, id: "one", openedAt: start, duration: 300_000, closedAt: start + 300_000};
+	const second = {...note, id: "two", openedAt: start + 600_000, duration: 600_000, closedAt: start + 1_200_000};
+	for (const total of [900_000, 1_200_000]) {
+		const {manager, store} = fixture({
+			readData: {"A.md": {...note, duration: total, openCount: total === 900_000 ? 2 : 3}},
+			dailyData: {[localDateKey(start)]: {dailyReadData: {a: {...note, duration: 900_000, openCount: 0}}, sessions: [first, first, second]}}
+		});
+		await manager.loadData();
+		const report = inspectDataHealth(manager.getReadData(), manager.getSessions(), [], new Set(["A.md"]), start, manager.getAllDailyReadData());
+		assert.ok(report.issues.some(issue => issue.kind === "inconsistent-totals"));
+		await assert.rejects(manager.repairSessionData(), reason("ambiguous"));
+		assert.equal(store.writes, 0);
+		assert.equal(manager.getReadRecord("A.md")?.duration, total);
+	}
+});
+
+test("editing and deleting merged sessions updates daily opens and dates, including after a remerge", async () => {
+	const {manager} = fixture();
+	const peer = fixture();
+	const input = {...note, openedAt: start, duration: 10_000};
+	const first = await peer.manager.createManualSession(input);
+	const second = await peer.manager.createManualSession({...input, openedAt: start + 30_000});
+	await manager.mergeData(peer.store.raw);
+	await manager.updateSession(second.id, {...input, openedAt: start - 86_400_000});
+	assert.equal(manager.getReadRecord("A.md")?.firstOpenedAt, start - 86_400_000);
+	assert.equal(manager.getReadRecord("A.md")?.lastOpenedAt, start);
+	await manager.deleteSession(second.id);
+	await manager.mergeData(peer.store.raw);
+	assert.equal(manager.getReadRecord("A.md")?.firstOpenedAt, start);
+	assert.equal(manager.getReadRecord("A.md")?.lastOpenedAt, start);
+	assert.equal(manager.getDailyReadData(localDateKey(start))?.dailyReadData.a?.openCount, 1);
+	await manager.deleteSession(first.id);
+	await manager.mergeData(peer.store.raw);
+	const record = manager.getReadRecord("A.md");
+	assert.equal(record?.openCount, 0);
+	assert.equal(record?.duration, 0);
+	assert.equal(record?.firstOpenedAt, undefined);
+	assert.equal(record?.lastOpenedAt, undefined);
+	assert.equal(manager.getDailyReadData(localDateKey(start))?.dailyReadData.a?.openCount, 0);
+});
+
+test("duplicate progress IDs cannot be imported or deleted as if they were one entry", async () => {
+	const progressEntries = ["A.md", "B.md"].map(filePath => ({id: "reused", fileId: filePath, filePath, recordedAt: start, percent: 15}));
+	const snapshot = {readData: {}, dailyData: {}, progressEntries};
+	const fresh = fixture();
+	await assert.rejects(fresh.manager.importData(snapshot), reason("ambiguous"));
+	const {manager, store} = fixture(snapshot);
+	await manager.loadData();
+	const report = inspectDataHealth({}, [], manager.getProgressEntries(), new Set(["A.md", "B.md"]));
+	assert.ok(report.issues.some(issue => issue.kind === "duplicate-progress"));
+	await assert.rejects(manager.deleteProgressEntry("reused"), reason("unreadable"));
+	assert.deepEqual(store.raw, snapshot);
+	assert.equal(store.writes, 0);
+});
+
+test("coverage before the first tracked open reuses the note ID for a later merge", async () => {
+	const {manager} = fixture();
+	await manager.createProgressEntry({fileId: "A.md", filePath: "A.md", recordedAt: start, percent: 20, characterCount: 100, activeDuration: 10_000});
+	const record = await manager.recordFileOpened("A.md", "new", start + 1000);
+	assert.equal(record.fileId, "A.md");
+	const peer = fixture();
+	await peer.manager.createManualSession({fileId: "b", filePath: "B.md", openedAt: start, duration: 180_000});
+	await manager.mergeData(peer.store.raw);
+	assert.equal(manager.getSessions().length, 1);
+	assert.equal(manager.getProgressEntries()[0]?.fileId, record.fileId);
+});
+
+test("active intervals survive reload and merge; editing or deleting moves only the recorded time", async () => {
+	const {manager, store} = fixture();
+	const openedAt = new Date(2026, 10, 20, 23, 57).getTime();
+	const closedAt = openedAt + 300_000;
+	const activeIntervals = [{start: openedAt, duration: 60_000}, {start: closedAt - 30_000, duration: 30_000}];
+	await manager.recordFileOpened(note.filePath, note.fileId, openedAt);
+	for (const item of activeIntervals) await manager.addTrackedTime(note.filePath, note.fileId, item.duration, item.start + item.duration);
+	const session = {...note, id: "paused", openedAt, closedAt, activeIntervals, duration: 90_000, source: "automatic" as const,
+		createdAt: openedAt, updatedAt: closedAt};
+	await manager.recordCompletedSession(session);
+	const restored = fixture(store.raw);
+	await restored.manager.loadData();
+	assert.deepEqual(restored.manager.getSession("paused")?.activeIntervals, activeIntervals);
+	const merged = fixture().manager;
+	await merged.mergeData(restored.manager.exportData());
+	assert.equal(merged.getDailyReadData(localDateKey(openedAt))?.dailyReadData.a?.duration, 60_000);
+	assert.equal(merged.getDailyReadData(localDateKey(closedAt))?.dailyReadData.a?.duration, 30_000);
+	assert.deepEqual(merged.getSession("paused")?.activeIntervals, activeIntervals);
+	const updated = await merged.updateSession("paused", {...note, openedAt, duration: 30_000});
+	assert.equal(updated?.activeIntervals, undefined);
+	assert.equal(merged.getDailyReadData(localDateKey(openedAt))?.dailyReadData.a?.duration, 30_000);
+	assert.equal(merged.getDailyReadData(localDateKey(closedAt))?.dailyReadData.a?.duration, 0);
+	await restored.manager.deleteSession("paused");
+	assert.equal(restored.manager.getDailyReadData(localDateKey(openedAt))?.dailyReadData.a?.duration, 0);
+	assert.equal(restored.manager.getDailyReadData(localDateKey(closedAt))?.dailyReadData.a?.duration, 0);
+	const invalid = {...session, activeIntervals: [{start: openedAt, duration: 1000}]};
+	await assert.rejects(manager.recordCompletedSession(invalid), reason("invalid-snapshot"));
+	await assert.rejects(merged.importData({readData: {}, dailyData: {[localDateKey(openedAt)]: {sessions: [invalid]}}}), reason("invalid-snapshot"));
 });

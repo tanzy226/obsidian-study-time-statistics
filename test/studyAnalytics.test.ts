@@ -3,6 +3,7 @@ import * as assert from "node:assert/strict";
 import {buildStudyAnalytics, calculateStreaks} from "../src/core/studyAnalytics";
 import {ReadRecord} from "../src/interface/readRecord";
 import {StudySession} from "../src/interface/studySession";
+import {dayKey, localDay} from "../src/util/studyCalendar";
 
 function at(year: number, month: number, day: number, hour = 10) {
 	return new Date(year, month - 1, day, hour, 0, 0, 0).getTime();
@@ -98,4 +99,44 @@ test("hourly and weekday duration split at local time boundaries", () => {
 	assert.equal(result.hourly[23].count, 1);
 	assert.equal(result.hourly[0].count, 0);
 	assert.equal(result.rankings.byActiveDays[0].activeDays, 2);
+});
+
+test("heatmap counts only the displayed 365 days, without shortening longer streaks", () => {
+	const now = new Date(2026, 10, 12, 14);
+	const daily = Array.from({length: 400}, (_, i) => ({
+		date: dayKey(localDay(now, -i)), totalTime: 60_000, sessionCount: 1, noteCount: 1
+	}));
+	const result = buildStudyAnalytics([], daily, [], now);
+	assert.equal(result.summary.activeDays, 365);
+	assert.equal(result.summary.currentStreak, 400);
+	assert.equal(result.summary.longestStreak, 400);
+});
+
+test("heatmap merges date aliases and does not count zero-time sessions as study days", () => {
+	const daily = [
+		{date: "2026-9-2", totalTime: 500, sessionCount: 1, noteCount: 1},
+		{date: "2026-09-02", totalTime: 750, sessionCount: 1, noteCount: 1},
+		{date: "2026-9-1", totalTime: 0, sessionCount: 1, noteCount: 0}
+	];
+	const result = buildStudyAnalytics([], daily, [], new Date(2026, 8, 2, 14));
+	assert.equal(result.summary.activeDays, 1);
+	assert.equal(result.summary.currentStreak, 1);
+	assert.equal(result.summary.todayTime, 1250);
+	assert.equal(result.summary.todaySessions, 2);
+	assert.equal(result.daily.length, 2);
+});
+
+test("paused sessions only count hours and weekdays that include timed intervals", () => {
+	const openedAt = new Date(2026, 11, 13, 23, 30).getTime();
+	const resumedAt = new Date(2026, 11, 14, 1, 30).getTime();
+	const item = session("A", "A", "A.md", openedAt, 10 * 60_000);
+	item.closedAt = resumedAt + 8 * 60_000;
+	item.activeIntervals = [{start: openedAt, duration: 2 * 60_000}, {start: resumedAt, duration: 8 * 60_000}];
+	const result = buildStudyAnalytics([{fileId: "A", filePath: "A.md", duration: item.duration, openCount: 1}], [], [item], new Date(2026, 11, 14, 12));
+	assert.equal(result.hourly[23]?.duration, 2 * 60_000);
+	assert.equal(result.hourly[0]?.duration, 0);
+	assert.equal(result.hourly[1]?.duration, 8 * 60_000);
+	assert.equal(result.weekdays[0]?.duration, 2 * 60_000);
+	assert.equal(result.weekdays[1]?.duration, 8 * 60_000);
+	assert.equal(result.notes[0]?.activeDays, 2);
 });

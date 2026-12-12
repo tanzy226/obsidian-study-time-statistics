@@ -18,8 +18,8 @@ export class DailyReadDataManager {
 		await this.dataManager.setDailyReadData(dateToday, existingData);
 	}
 
-	public async saveSession(session: StudySession): Promise<void> {
-		await this.dataManager.recordCompletedSession(session);
+	public async saveSession(session: StudySession, revision?: number): Promise<void> {
+		await this.dataManager.recordCompletedSession(session, revision);
 	}
 
 	public async listDates(): Promise<string[]> {

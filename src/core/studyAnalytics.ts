@@ -1,6 +1,7 @@
 import {ReadRecord} from "../interface/readRecord";
 import {StudySession} from "../interface/studySession";
-import {splitDurationByLocalDay, splitSessionByLocalHour} from "../util/timeBuckets";
+import {splitRecordedSessionByDay, splitRecordedSessionByHour} from "../util/timeBuckets";
+import {dateFromKey, dayKey, localDay, normalizeDateKey} from "../util/studyCalendar";
 
 export interface DailyStudyPoint {
 	date: string;
@@ -49,24 +50,9 @@ export interface StudyAnalyticsResult {
 	notes: NoteStudyRow[];
 }
 
-function normalizeDateKey(date: string): string {
-	const parts = date.split("-").map(Number);
-	if (parts.length !== 3 || parts.some(Number.isNaN)) return date;
-	return `${parts[0] ?? 0}-${String(parts[1] ?? 0).padStart(2, "0")}-${String(parts[2] ?? 0).padStart(2, "0")}`;
-}
-
-function localDateKey(timestamp: number): string {
-	const date = new Date(timestamp);
-	return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-}
-
-function dateFromKey(key: string): Date {
-	const [year, month, day] = key.split("-").map(Number);
-	return new Date(year ?? 1970, (month ?? 1) - 1, day ?? 1);
-}
-
 export function calculateStreaks(activeDateKeys: string[], now: Date): {current: number; longest: number} {
-	const unique = [...new Set(activeDateKeys.map(normalizeDateKey))].sort();
+	const today = dayKey(now);
+	const unique = [...new Set(activeDateKeys.map(normalizeDateKey))].filter(date => date <= today).sort();
 	if (!unique.length) return {current: 0, longest: 0};
 
 	let longest = 1;
@@ -75,45 +61,37 @@ export function calculateStreaks(activeDateKeys: string[], now: Date): {current:
 		const previousKey = unique[index - 1];
 		const currentKey = unique[index];
 		if (!previousKey || !currentKey) continue;
-		const previous = dateFromKey(previousKey);
-		const current = dateFromKey(currentKey);
-		const dayDiff = Math.round((current.getTime() - previous.getTime()) / 86400000);
-		run = dayDiff === 1 ? run + 1 : 1;
+		run = dayKey(localDay(dateFromKey(previousKey), 1)) === currentKey ? run + 1 : 1;
 		longest = Math.max(longest, run);
 	}
 
-	const today = localDateKey(now.getTime());
-	const yesterdayDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
-	const yesterday = localDateKey(yesterdayDate.getTime());
+	const yesterday = dayKey(localDay(now, -1));
 	const last = unique[unique.length - 1];
-	if (last !== today && last !== yesterday) return {current: 0, longest};
-
-	let currentRun = 1;
-	for (let index = unique.length - 1; index > 0; index--) {
-		const newerKey = unique[index];
-		const olderKey = unique[index - 1];
-		if (!newerKey || !olderKey) continue;
-		const newer = dateFromKey(newerKey);
-		const older = dateFromKey(olderKey);
-		if (Math.round((newer.getTime() - older.getTime()) / 86400000) !== 1) break;
-		currentRun++;
-	}
-	return {current: currentRun, longest};
+	return {current: last === today || last === yesterday ? run : 0, longest};
 }
 
 export function buildStudyAnalytics(
 	readRecords: ReadRecord[],
 	dailyPoints: DailyStudyPoint[],
 	sessions: StudySession[],
-	now = new Date()
+	now = new Date(),
+	recordedDaysById?: ReadonlyMap<string, ReadonlySet<string>>
 ): StudyAnalyticsResult {
-	const normalizedDaily = dailyPoints
-		.map(point => ({...point, date: normalizeDateKey(point.date)}))
-		.sort((a, b) => a.date.localeCompare(b.date));
-	const activeDates = normalizedDaily.filter(point => point.totalTime > 0 || point.sessionCount > 0).map(point => point.date);
+	const dailyByDate = new Map<string, DailyStudyPoint>();
+	for (const point of dailyPoints) {
+		const date = normalizeDateKey(point.date);
+		const total = dailyByDate.get(date) ?? {date, totalTime: 0, sessionCount: 0, noteCount: 0};
+		total.totalTime += point.totalTime;
+		total.sessionCount += point.sessionCount;
+		total.noteCount += point.noteCount;
+		dailyByDate.set(date, total);
+	}
+	const normalizedDaily = [...dailyByDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+	const activeDates = normalizedDaily.filter(point => point.totalTime > 0).map(point => point.date);
 	const streaks = calculateStreaks(activeDates, now);
-	const todayKey = localDateKey(now.getTime());
-	const today = normalizedDaily.find(point => point.date === todayKey);
+	const todayKey = dayKey(now);
+	const today = dailyByDate.get(todayKey);
+	const heatmapStart = dayKey(localDay(now, -364));
 
 	const longestByPath = new Map<string, number>();
 	const lastReadByPath = new Map<string, number>();
@@ -122,11 +100,12 @@ export function buildStudyAnalytics(
 		lastReadByPath.set(session.filePath, Math.max(lastReadByPath.get(session.filePath) || 0, session.closedAt || session.openedAt || 0));
 	}
 
-	const activeDaysByPath = new Map<string, Set<string>>();
+	const sessionDays = new Map<string, Set<string>>();
 	for (const session of sessions) {
-		if (!activeDaysByPath.has(session.filePath)) activeDaysByPath.set(session.filePath, new Set());
-		for (const slice of splitDurationByLocalDay(session.openedAt, session.duration)) {
-			activeDaysByPath.get(session.filePath)?.add(normalizeDateKey(slice.key));
+		if (recordedDaysById?.has(session.fileId)) continue;
+		if (!sessionDays.has(session.fileId)) sessionDays.set(session.fileId, new Set());
+		for (const slice of splitRecordedSessionByDay(session)) {
+			sessionDays.get(session.fileId)?.add(normalizeDateKey(slice.key));
 		}
 	}
 
@@ -135,7 +114,7 @@ export function buildStudyAnalytics(
 		.map(record => {
 			const openCount = Math.max(0, Number(record.openCount) || 0);
 			const totalTime = Math.max(0, Number(record.duration) || 0);
-			const noteDates = [...(activeDaysByPath.get(record.filePath) || new Set<string>())];
+			const noteDates = [...(recordedDaysById?.get(record.fileId) ?? sessionDays.get(record.fileId) ?? [])];
 			const noteStreaks = calculateStreaks(noteDates, now);
 			return {
 				filePath: record.filePath,
@@ -143,7 +122,7 @@ export function buildStudyAnalytics(
 				totalTime,
 				averageTime: openCount ? totalTime / openCount : 0,
 				longestSession: longestByPath.get(record.filePath) || 0,
-				activeDays: activeDaysByPath.get(record.filePath)?.size || 0,
+				activeDays: noteDates.length,
 				currentStreak: noteStreaks.current,
 				longestStreak: noteStreaks.longest,
 				lastReadAt: Math.max(lastReadByPath.get(record.filePath) || 0, record.lastOpenedAt || 0)
@@ -160,7 +139,7 @@ export function buildStudyAnalytics(
 		const startWeekday = weekdays[date.getDay()];
 		if (startHour) startHour.count++;
 		if (startWeekday) startWeekday.count++;
-		for (const slice of splitSessionByLocalHour(session.openedAt, session.duration)) {
+		for (const slice of splitRecordedSessionByHour(session)) {
 			const hourlyPoint = hourly[slice.hour];
 			const weekdayPoint = weekdays[slice.weekday];
 			if (hourlyPoint) hourlyPoint.duration += slice.duration;
@@ -203,7 +182,7 @@ export function buildStudyAnalytics(
 			openCount: totalOpens,
 			totalTime,
 			averageTime: totalOpens ? totalTime / totalOpens : 0,
-			activeDays: activeDates.length,
+			activeDays: activeDates.filter(date => date >= heatmapStart && date <= todayKey).length,
 			currentStreak: streaks.current,
 			longestStreak: streaks.longest,
 			todayTime: today?.totalTime || 0,

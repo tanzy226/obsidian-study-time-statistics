@@ -1,6 +1,5 @@
-import type {App} from "obsidian";
-import {DailyReadData, PluginDataManager} from "./pluginDataManager";
-import type {DailyReadDataManager} from "./dailyReadDataManager";
+import type {DailyReadData, PluginDataManager} from "./pluginDataManager";
+import {dayKey, localDay, mondayOfWeek, normalizeDateKey} from "../util/studyCalendar";
 
 export interface DailyStats {
 	date: string;
@@ -46,28 +45,16 @@ export interface TotalOverview {
 	recentYears: Array<{year: number; totalDuration: number; focusDays: number; noteCount: number}>;
 }
 
-function dateKey(date: Date): string {
-	return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`;
-}
-
-function normalizeDateKey(value: string): string {
-	const [year, month, day] = value.split("-").map(Number);
-	return Number.isFinite(year) && Number.isFinite(month) && Number.isFinite(day)
-		? `${year}-${month}-${day}`
-		: value;
-}
-
 export class FocusDataAggregator {
-	constructor(
-		_app: App,
-		private readonly dataManager: PluginDataManager,
-		_dailyReadDataManager: DailyReadDataManager
-	) {}
+	constructor(private readonly dataManager: PluginDataManager) {}
 
-	private snapshot(): {daily: Map<string, DailyReadData>; paths: Map<string, string>} {
-		const daily = new Map<string, DailyReadData>();
+	private snapshot(): {daily: Map<string, DailyReadData[]>; paths: Map<string, string>} {
+		const daily = new Map<string, DailyReadData[]>();
 		for (const [date, value] of Object.entries(this.dataManager.getAllDailyReadData())) {
-			daily.set(normalizeDateKey(date), value);
+			const key = normalizeDateKey(date);
+			const buckets = daily.get(key) ?? [];
+			buckets.push(value);
+			daily.set(key, buckets);
 		}
 		const paths = new Map<string, string>();
 		for (const [path, record] of Object.entries(this.dataManager.getReadData())) paths.set(record.fileId, path);
@@ -78,15 +65,19 @@ export class FocusDataAggregator {
 		const normalizedDate = normalizeDateKey(date);
 		const data = snapshot.daily.get(normalizedDate);
 		if (!data) return {date: normalizedDate, noteCount: 0, totalDuration: 0, notes: []};
-		const notes: DailyStats["notes"] = [];
+		const notes = new Map<string, DailyStats["notes"][number]>();
 		let totalDuration = 0;
-		for (const [fileId, record] of Object.entries(data.dailyReadData)) {
-			const duration = Math.max(0, record.duration);
-			totalDuration += duration;
-			const filePath = record.filePath || snapshot.paths.get(fileId) || "";
-			if (filePath) notes.push({filePath, fileId, duration});
+		for (const bucket of data) {
+			for (const [fileId, record] of Object.entries(bucket.dailyReadData)) {
+				if (record.duration <= 0) continue;
+				totalDuration += record.duration;
+				const filePath = snapshot.paths.get(fileId) || record.filePath;
+				if (!filePath) continue;
+				const duration = (notes.get(fileId)?.duration ?? 0) + record.duration;
+				notes.set(fileId, {filePath, fileId, duration});
+			}
 		}
-		return {date: normalizedDate, noteCount: notes.length, totalDuration, notes};
+		return {date: normalizedDate, noteCount: notes.size, totalDuration, notes: [...notes.values()]};
 	}
 
 	private monthlyStats(year: number, month: number, snapshot: ReturnType<FocusDataAggregator["snapshot"]>): MonthlyStats {
@@ -134,23 +125,19 @@ export class FocusDataAggregator {
 	public async getWeeklyStats(date: Date): Promise<WeeklyStats> {
 		await this.dataManager.loadData();
 		const snapshot = this.snapshot();
-		const start = new Date(date.getFullYear(), date.getMonth(), date.getDate());
-		start.setDate(start.getDate() - ((start.getDay() + 6) % 7));
-		const end = new Date(start);
-		end.setDate(end.getDate() + 6);
+		const start = mondayOfWeek(date);
+		const end = localDay(start, 6);
 		const dailyStats: DailyStats[] = [];
 		const notes = new Set<string>();
 		let totalDuration = 0;
 		for (let offset = 0; offset < 7; offset++) {
-			const day = new Date(start);
-			day.setDate(day.getDate() + offset);
-			const stats = this.dailyStats(dateKey(day), snapshot);
+			const stats = this.dailyStats(dayKey(localDay(start, offset)), snapshot);
 			if (stats.totalDuration <= 0) continue;
 			dailyStats.push(stats);
 			totalDuration += stats.totalDuration;
 			for (const note of stats.notes) notes.add(note.fileId);
 		}
-		return {startDate: dateKey(start), endDate: dateKey(end), noteCount: notes.size, totalDuration, focusDays: dailyStats.length, dailyStats};
+		return {startDate: dayKey(start), endDate: dayKey(end), noteCount: notes.size, totalDuration, focusDays: dailyStats.length, dailyStats};
 	}
 
 	public async getYearlyStats(year: number): Promise<YearlyStats> {

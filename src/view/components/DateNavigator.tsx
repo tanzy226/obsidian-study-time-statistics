@@ -1,4 +1,5 @@
 import I18n from "../../language/i18n";
+import {dayKey, localDay, mondayOfWeek} from "../../util/studyCalendar";
 
 interface DateNavigatorProps {
 	viewType: 'day' | 'week' | 'month' | 'year';
@@ -46,16 +47,12 @@ export function DateNavigator(props: DateNavigatorProps) {
 		if (viewType === 'day') {
 			newDate.setDate(newDate.getDate() + 1);
 			// Don't allow going into the future
-			if (newDate > today) {
+			if (localDay(newDate) > today) {
 				return;
 			}
 		} else if (viewType === 'week') {
 			newDate.setDate(newDate.getDate() + 7);
-			const startOfWeek = new Date(newDate);
-			const day = startOfWeek.getDay();
-			const diff = startOfWeek.getDate() - day;
-			startOfWeek.setDate(diff);
-			if (startOfWeek > today) {
+			if (mondayOfWeek(newDate) > today) {
 				return;
 			}
 		} else if (viewType === 'month') {
@@ -80,41 +77,24 @@ export function DateNavigator(props: DateNavigatorProps) {
 
 	const formatDate = () => {
 		if (viewType === 'day') {
-			return `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}-${String(currentDate.getDate()).padStart(2, '0')}`;
+			return dayKey(currentDate);
 		} else if (viewType === 'week') {
-			const startOfWeek = new Date(currentDate);
-			const day = startOfWeek.getDay();
-			const diff = startOfWeek.getDate() - day;
-			startOfWeek.setDate(diff);
-
-			const endOfWeek = new Date(startOfWeek);
-			endOfWeek.setDate(endOfWeek.getDate() + 6);
-
-			return `${startOfWeek.getFullYear()}-${String(startOfWeek.getMonth() + 1).padStart(2, '0')}-${String(startOfWeek.getDate()).padStart(2, '0')} ~ ${endOfWeek.getFullYear()}-${String(endOfWeek.getMonth() + 1).padStart(2, '0')}-${String(endOfWeek.getDate()).padStart(2, '0')}`;
+			const start = mondayOfWeek(currentDate);
+			return `${dayKey(start)} ~ ${dayKey(localDay(start, 6))}`;
 		} else if (viewType === 'month') {
 			return `${currentDate.getFullYear()}-${String(currentDate.getMonth() + 1).padStart(2, '0')}`;
-			} else if (viewType === 'year') {
-				return `${currentDate.getFullYear()}`;
-			}
-			return '';
-		};
+		} else if (viewType === 'year') {
+			return `${currentDate.getFullYear()}`;
+		}
+		return '';
+	};
 
 	const isToday = () => {
 		const today = new Date();
 		if (viewType === 'day') {
 			return currentDate.toDateString() === today.toDateString();
 		} else if (viewType === 'week') {
-			const startOfWeek = new Date(currentDate);
-			const day = startOfWeek.getDay();
-			const diff = startOfWeek.getDate() - day;
-			startOfWeek.setDate(diff);
-
-			const todayStartOfWeek = new Date(today);
-			const todayDay = todayStartOfWeek.getDay();
-			const todayDiff = todayStartOfWeek.getDate() - todayDay;
-			todayStartOfWeek.setDate(todayDiff);
-
-			return startOfWeek.toDateString() === todayStartOfWeek.toDateString();
+			return mondayOfWeek(currentDate).getTime() === mondayOfWeek(today).getTime();
 		} else if (viewType === 'month') {
 			return currentDate.getFullYear() === today.getFullYear() &&
 				currentDate.getMonth() === today.getMonth();
@@ -134,14 +114,7 @@ export function DateNavigator(props: DateNavigatorProps) {
 			tomorrow.setHours(0, 0, 0, 0);
 			return tomorrow <= today;
 		} else if (viewType === 'week') {
-			const nextWeek = new Date(currentDate);
-			nextWeek.setDate(nextWeek.getDate() + 7);
-			const startOfWeek = new Date(nextWeek);
-			const day = startOfWeek.getDay();
-			const diff = startOfWeek.getDate() - day;
-			startOfWeek.setDate(diff);
-			startOfWeek.setHours(0, 0, 0, 0);
-			return startOfWeek <= today;
+			return localDay(mondayOfWeek(currentDate), 7) <= today;
 		} else if (viewType === 'month') {
 			const todayMonth = new Date(today.getFullYear(), today.getMonth(), 1);
 			const nextMonth = new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1);

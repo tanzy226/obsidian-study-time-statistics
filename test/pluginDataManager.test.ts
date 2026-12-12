@@ -142,11 +142,14 @@ test("concurrent tracked-time increments are serialized without lost updates", a
 	const {manager} = createManager({readData: {}, dailyData: {}, settings: {}});
 	await manager.loadData();
 	const endedAt = new Date(2026, 8, 30, 12).getTime();
+	// As in the tracker, establish ownership before queuing any elapsed time.
+	await manager.recordFileOpened("A.md", "a", endedAt - 5_000);
 	await Promise.all([
 		manager.addTrackedTime("A.md", "a", 2_000, endedAt),
 		manager.addTrackedTime("A.md", "a", 3_000, endedAt)
 	]);
 	assert.equal(manager.getReadRecord("A.md")?.duration, 5_000);
+	assert.equal(manager.getReadRecord("A.md")?.openCount, 1);
 	assert.equal(manager.getDailyReadData("2026-9-30")?.dailyReadData.a?.duration, 5_000);
 });
 

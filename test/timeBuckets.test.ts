@@ -1,7 +1,38 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {MAX_STUDY_DURATION_MS} from "../src/util/sessionUtils";
-import {splitDurationByLocalDay, splitSessionByLocalHour} from "../src/util/timeBuckets";
+import {isValidActiveIntervals, splitDurationByLocalDay, splitRecordedSessionByDay, splitRecordedSessionByHour, splitSessionByLocalHour} from "../src/util/timeBuckets";
+import type {StudySession} from "../src/interface/studySession";
+
+test("recorded spans preserve time after a pause, including across midnight", () => {
+	const openedAt = new Date(2026, 10, 29, 23, 55).getTime();
+	const minute = 60_000;
+	const session: StudySession = {
+		id: "s", fileId: "a", filePath: "A.md", source: "automatic", openedAt,
+		createdAt: openedAt, updatedAt: openedAt + 80 * minute, closedAt: openedAt + 80 * minute,
+		duration: 12 * minute, activeIntervals: [
+			{start: openedAt, duration: minute},
+			{start: openedAt + 4 * minute, duration: 6 * minute},
+			{start: openedAt + 75 * minute, duration: 5 * minute}
+		]
+	};
+	assert.deepEqual(splitRecordedSessionByDay(session), [
+		{key: "2026-11-29", duration: 2 * minute}, {key: "2026-11-30", duration: 10 * minute}
+	]);
+	assert.deepEqual(splitRecordedSessionByHour(session).map(({hour, duration}) => [hour, duration / minute]),
+		[[23, 1], [23, 1], [0, 5], [1, 5]]);
+});
+
+test("reject invalid, overlapping or inconsistent spans instead of double counting", () => {
+	const valid = (value: unknown) => isValidActiveIntervals(value, 1000, 9000, 2000);
+	assert.ok(valid([{start: 1000, duration: 1000}, {start: 8000, duration: 1000}]));
+	assert.equal(valid([{start: 999, duration: 2000}]), false);
+	assert.equal(valid([{start: 7001, duration: 2000}]), false);
+	assert.equal(valid([{start: 1000, duration: 1500}, {start: 2000, duration: 500}]), false);
+	assert.equal(valid([{start: 1000, duration: 1999}]), false);
+	assert.equal(valid([{start: 1000, duration: 0}, {start: 2000, duration: 2000}]), false);
+	assert.equal(valid([null]), false);
+});
 
 test("day and hour buckets reject unsafe input without returning partial data", () => {
 	const openedAt = new Date(2026, 0, 15, 12).getTime();

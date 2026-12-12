@@ -136,14 +136,18 @@ export function ReadingProgressView({plugin, onSelect}: Props) {
 			<Summary label={I18n.t("progressActiveTime")} value={TimeUtils.getPreciseFormattedReadingTime(totalDuration)} />
 			<Summary label={I18n.t("readingPace")} value={formatSpeed(overallSpeed)} />
 			<Summary label={I18n.t("totalCharactersRead")} value={Math.round(intake.totalCharacters).toLocaleString()} />
-			<Summary label={I18n.t("uniqueCharactersReached")} value={Math.round(intake.uniqueCharacters).toLocaleString()} />
-			<Summary label={I18n.t("repeatedReadingCharacters")} value={Math.round(intake.repeatedCharacters).toLocaleString()} />
-			<Summary label={I18n.t("equivalentFullPasses")} value={intake.equivalentPasses.toFixed(2)} />
+			<Summary label={I18n.t("uniqueCharactersReached")} value={intake.uniqueCharacters === undefined ? I18n.t("notAvailable") : Math.round(intake.uniqueCharacters).toLocaleString()} />
+			<Summary label={I18n.t("repeatedReadingCharacters")} value={intake.repeatedCharacters === undefined ? I18n.t("notAvailable") : Math.round(intake.repeatedCharacters).toLocaleString()} />
+			<Summary label={I18n.t("equivalentFullPasses")} value={intake.equivalentPasses?.toFixed(2) ?? I18n.t("notAvailable")} />
 			<Summary label={I18n.t("timePerThousandCharacters")} value={intake.secondsPerThousandCharacters > 0 ? I18n.t("seconds", {second: Math.round(intake.secondsPerThousandCharacters)}) : I18n.t("notAvailable")} />
 			<Summary label={I18n.t("notesAtEndPosition")} value={I18n.t("notesCount", {count: intake.notesAtEnd})} />
 			<Summary label={I18n.t("manualCharacterEntries")} value={I18n.t("times", {count: intake.manualEntryCount})} />
 			<Summary label={I18n.t("estimatedCharacterEntries")} value={I18n.t("times", {count: intake.estimatedEntryCount})} />
 		</div>
+		{intake.unknownLengthNotes > 0 && <p className="setting-item-description">{I18n.local(
+			"Files of unknown length, including PDFs, count toward reading volume but not estimates of unique characters, repeated reading or full passes.",
+			"PDF 等总字数未知的文件计入阅读量，不参与不同字符、重复阅读和等效通读遍数的估算。"
+		)}</p>}
 		<Section title={I18n.t("coverageHeatmap")} subtitle={I18n.t("coverageHeatmapDesc")}>
 			<ProgressHeatmap points={heatmap} />
 		</Section>

@@ -3,7 +3,7 @@ import {Notice} from "obsidian";
 import StudyTimeStatisticsPlugin from "../../main";
 import I18n from "../../language/i18n";
 import {TimeUtils} from "../../util/timeUtils";
-import {buildStudyGoalSummary} from "../../util/studyGoalUtils";
+import {buildStudyGoalSummary, readRecordedDurations} from "../../util/studyGoalUtils";
 import {StudySessionEngagement} from "../../interface/studySession";
 
 interface Props {
@@ -25,11 +25,10 @@ export function StudyGoalsView({plugin, onSelect}: Props) {
 	const [weekly, setWeekly] = React.useState(initial.weeklyMinutes);
 	const [revision, setRevision] = React.useState(0);
 	React.useEffect(() => plugin.dataManager.onDidChange(() => setRevision(value => value + 1)), [plugin]);
-	const sessions = plugin.dataManager.getSessions();
-	const recordedDurations = Object.fromEntries(Object.entries(plugin.dataManager.getAllDailyReadData()).map(([date, day]) => [
-		date,
-		Object.values(day.dailyReadData).reduce((sum, record) => sum + Math.max(0, record.duration), 0)
-	]));
+	const {sessions, recordedDurations} = React.useMemo(() => ({
+		sessions: plugin.dataManager.getSessions(),
+		recordedDurations: readRecordedDurations(plugin.dataManager)
+	}), [plugin, revision]);
 	const summary = buildStudyGoalSummary(sessions, {dailyMinutes: daily, weeklyMinutes: weekly}, new Date(), recordedDurations);
 
 	const saveGoals = async () => {
@@ -38,7 +37,6 @@ export function StudyGoalsView({plugin, onSelect}: Props) {
 	};
 	const classify = async (id: string, engagement: StudySessionEngagement) => {
 		await plugin.dataManager.setSessionEngagement(id, engagement);
-		setRevision(value => value + 1);
 	};
 
 	return <div className="study-goals-view" data-revision={revision}>

@@ -15,9 +15,9 @@ function downloadHref(text: string, mime: string): string {
 
 export function ReportsView({plugin}: {plugin: StudyTimeStatisticsPlugin}) {
 	const text = (english: string, chinese: string) => I18n.local(english, chinese);
-	const now = Date.now();
-	const [start, setStart] = React.useState(dateValue(now - 29 * 86_400_000));
-	const [end, setEnd] = React.useState(dateValue(now));
+	const now = new Date();
+	const [start, setStart] = React.useState(dateValue(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29).getTime()));
+	const [end, setEnd] = React.useState(dateValue(now.getTime()));
 	const [anonymize, setAnonymize] = React.useState(true);
 	const range = reportDateRange(start, end);
 	const report = range ? buildStudyReport(plugin.dataManager.getSessions(), {...range, anonymize}) : undefined;
@@ -36,6 +36,7 @@ export function ReportsView({plugin}: {plugin: StudyTimeStatisticsPlugin}) {
 	return <div className="reports-view">
 		<h2>{text("Reports and export", "报告导出")}</h2>
 		<p className="setting-item-description">{text("Reports are generated locally. Note names are hidden by default.", "报告在本地生成，默认隐藏笔记名称。")}</p>
+		<p className="setting-item-description">{text("Only time within the date range from completed sessions is included. Older sessions without pause details use estimated timing.", "仅计入已结束会话在所选日期内的时长。旧记录未保存暂停时段，跨日分配为估算值。")}</p>
 		<div className="analysis-filter-grid">
 			<label>{text("From", "开始")}<input type="date" value={start} onChange={event => setStart(event.target.value)} /></label>
 			<label>{text("To", "结束")}<input type="date" value={end} onChange={event => setEnd(event.target.value)} /></label>

@@ -5,6 +5,23 @@ import type {StudySession} from "../src/interface/studySession";
 
 const session = (id: string, filePath: string, openedAt: number, duration: number): StudySession => ({id, fileId: id, filePath, openedAt, closedAt: openedAt + duration, duration, source: "automatic", createdAt: openedAt, updatedAt: openedAt + duration});
 
+test("midnight reports clip time without modifying the original or double-counting pauses", () => {
+	const start = new Date(2026, 10, 29, 23, 55).getTime();
+	const minute = 60_000;
+	const row = session("1", "A.md", start, 20 * minute);
+	const day = (date: string) => buildStudyReport([row], {...reportDateRange(date, date)!, anonymize: true}).summary;
+	assert.equal(day("2026-11-29").duration, 5 * minute);
+	assert.equal(day("2026-11-30").duration, 15 * minute);
+	assert.equal(row.duration, 20 * minute);
+	row.activeIntervals = [{start, duration: minute}, {start: start + 10 * minute, duration: minute}];
+	row.duration = 2 * minute;
+	assert.equal(day("2026-11-29").duration, minute);
+	assert.equal(day("2026-11-30").duration, minute);
+	assert.equal(day("2026-11-30").sessions, 1);
+	assert.equal(row.activeIntervals.length, 2);
+	assert.equal(row.duration, 2 * minute);
+});
+
 test("anonymous reports contain no source note paths", () => {
 	const report = buildStudyReport([session("1", "Private/Example.md", 10, 100)], {startAt: 0, endAt: 200, anonymize: true}, 300);
 	const outputs = [JSON.stringify(report), reportToCsv(report), reportToMarkdown(report)].join("\n");
