@@ -13,7 +13,8 @@ export function DataHealthView({plugin}: {plugin: StudyTimeStatisticsPlugin}) {
 	const repairableIssues = report?.issues.filter(issue => issue.kind === "duplicate-session") ?? [];
 	const inspect = React.useCallback(() => {
 		const paths = new Set(plugin.app.vault.getFiles().map(file => file.path));
-		setReport(inspectDataHealth(plugin.dataManager.getReadData(), plugin.dataManager.getSessions(), plugin.dataManager.getProgressEntries(), paths));
+		setReport(inspectDataHealth(plugin.dataManager.getReadData(), plugin.dataManager.getSessions(),
+			plugin.dataManager.getProgressEntries(), paths, Date.now(), plugin.dataManager.getAllDailyReadData()));
 	}, [plugin]);
 	React.useEffect(inspect, [inspect]);
 
@@ -63,6 +64,8 @@ export function DataHealthView({plugin}: {plugin: StudyTimeStatisticsPlugin}) {
 	};
 	const issueLabel = (kind: DataHealthReport["issues"][number]["kind"]): string => ({
 		"duplicate-session": text("Duplicate session", "重复会话"),
+		"duplicate-progress": text("Duplicate reading progress ID", "阅读进度记录编号重复"),
+		"inconsistent-totals": text("Recorded totals do not match the sessions", "累计数据与会话明细不一致"),
 		"invalid-session": text("Invalid session", "无效会话"),
 		"missing-note": text("Note no longer exists", "笔记已不存在"),
 		"orphan-progress": text("Coverage belongs to a missing note", "覆盖记录对应的笔记已不存在")

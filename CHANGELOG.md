@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.3
+
+- Fixed goal totals, week boundaries, the median session length, heatmap counts and PDF reread estimates.
+- Track active intervals across pauses, midnight, file switches and pop-out windows.
+- Guard writes during sync and check totals before repairing duplicates. See the [bilingual release notes](.github/release-notes/3.0.3.md).
+
 ## 3.0.2
 
 - Fixed clean dependency installation with npm 11 and added an install check to catch lockfile incompatibilities before release.

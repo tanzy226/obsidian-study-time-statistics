@@ -3,6 +3,7 @@ import StudyTimeStatisticsPlugin from "../../main";
 import I18n from "../../language/i18n";
 import { TimeUtils } from "../../util/timeUtils";
 import { DateNavigator } from "./DateNavigator";
+import {dateFromKey, dayKey, localDay} from "../../util/studyCalendar";
 import { BarChart, BarChartData } from "./BarChart";
 import { DailyStats, MonthlyStats, YearlyStats, TotalStats, WeeklyStats } from "../../core/focusDataAggregator";
 import { setIcon, TFile, normalizePath } from "obsidian";
@@ -47,7 +48,7 @@ export function StatisticsView(props: StatisticsViewProps) {
 		setIsLoading(true);
 		try {
 			if (viewMode === 'day') {
-				const date = `${currentDate.getFullYear()}-${currentDate.getMonth() + 1}-${currentDate.getDate()}`;
+				const date = dayKey(currentDate);
 				const stats = await plugin.focusDataAggregator.getDailyStats(date);
 				if (request === requestRef.current) setDailyStats(stats);
 			} else if (viewMode === 'week') {
@@ -149,34 +150,13 @@ export function StatisticsView(props: StatisticsViewProps) {
 
 		if (!weeklyStats) return null;
 
-		const dailyDataMap: { [key: number]: number } = {};
-
-		// Initialize with 0 for all days of the week (0-6)
-		for (let day = 0; day < 7; day++) {
-			dailyDataMap[day] = 0;
-		}
-
-		weeklyStats.dailyStats.forEach(dayStats => {
-			const date = new Date(dayStats.date);
-			const day = date.getDay();
-			dailyDataMap[day] = dayStats.totalDuration;
-		});
-
-		const chartData: BarChartData[] = [];
-
-		const startOfWeek = new Date(weeklyStats.startDate);
-		const currentDay = new Date(startOfWeek);
-
-		const dayKeys = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
-
-		for (let i = 0; i < 7; i++) {
-			const dayIndex = currentDay.getDay();
-				chartData.push({
-					label: I18n.t(dayKeys[dayIndex] ?? 'sunday'),
-					value: dailyDataMap[dayIndex] ?? 0
-			});
-			currentDay.setDate(currentDay.getDate() + 1);
-		}
+		const byDate = new Map(weeklyStats.dailyStats.map(day => [day.date, day.totalDuration]));
+		const startOfWeek = dateFromKey(weeklyStats.startDate);
+		const dayKeys = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
+		const chartData = dayKeys.map((label, offset) => ({
+			label: I18n.t(label),
+			value: byDate.get(dayKey(localDay(startOfWeek, offset))) ?? 0
+		}));
 
 		return (
 			<div className="stats-content">
@@ -193,14 +173,9 @@ export function StatisticsView(props: StatisticsViewProps) {
 						height={250}
 						maxBars={7}
 						onBarClick={(label) => {
-							// Find the date corresponding to the label (day of week name)
-							// We need to map back from label to date.
-							// Since the chart data is generated in order from startOfWeek, we can just find the index.
 							const index = chartData.findIndex(d => d.label === label);
 							if (index !== -1) {
-								const targetDate = new Date(weeklyStats.startDate);
-								targetDate.setDate(targetDate.getDate() + index);
-								setCurrentDate(new Date(targetDate));
+								setCurrentDate(localDay(startOfWeek, index));
 								setViewMode('day');
 							}
 						}}

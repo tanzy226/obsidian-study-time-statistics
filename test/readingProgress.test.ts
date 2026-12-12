@@ -50,6 +50,23 @@ test("reading intake separates actual volume, unique reach, repetition, and curr
 	assert.equal(note?.currentPosition, 100);
 });
 
+test("PDF volume counts without pretending the entire first reading was repeated", () => {
+	const pdf = entry({filePath: "B.PDF", characterCount: 0, readCharacters: 1000, measurement: "manual"});
+	const result = summarizeReadingIntake([pdf]);
+	assert.equal(result.totalCharacters, 1000);
+	assert.equal(result.unknownLengthNotes, 1);
+	assert.equal(result.secondsPerThousandCharacters, 60);
+	assert.equal(result.repeatedCharacters, undefined);
+	assert.equal(result.uniqueCharacters, undefined);
+	assert.equal(result.equivalentPasses, undefined);
+	assert.equal(summarizeNoteProgress([pdf])[0]?.repeatedCharacters, undefined);
+	const mixed = summarizeReadingIntake([pdf, entry({percent: 60, readCharacters: 680})]);
+	assert.equal(mixed.totalCharacters, 1680);
+	assert.equal(mixed.repeatedCharacters, 80);
+	assert.equal(mixed.uniqueCharacters, 600);
+	assert.equal(mixed.equivalentPasses, 0.68);
+});
+
 test("readable character count ignores common Markdown markup", () => {
 	assert.equal(countReadableCharacters("---\ntitle: X\n---\n# 标题\n[链接](https://example.com) **正文**"), 6);
 });

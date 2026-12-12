@@ -46,6 +46,7 @@ export default class StudyTimeStatisticsPlugin extends Plugin {
 	private noteStatsBarManager?: NoteStatsBarManager;
 	private _studyAnalyticsService!: StudyAnalyticsService;
 	private _backupService!: DataBackupService;
+	private readonly windowDocuments = new Set<Document>();
 
 	async onload() {
 
@@ -54,7 +55,24 @@ export default class StudyTimeStatisticsPlugin extends Plugin {
 
 		await this.dataManager.loadData();
 		this.dataManager.ensureDeviceId();
-		this.applyVisualizationAppearance();
+		const watchDocument = (doc: Document) => {
+			this.windowDocuments.add(doc);
+			this.applyVisualizationAppearance(doc);
+		};
+		watchDocument(activeDocument);
+		this.registerEvent(this.app.workspace.on("window-open", (_container, win) => watchDocument(win.document)));
+		this.registerEvent(this.app.workspace.on("window-close", (_container, win) => {
+			this.windowDocuments.delete(win.document);
+			win.document.body.style.removeProperty("--sts-viz-base");
+		}));
+		this.app.workspace.onLayoutReady(() => {
+			if (!this.windowDocuments.size) return;
+			watchDocument(this.app.workspace.rootSplit.doc);
+			this.app.workspace.iterateAllLeaves(leaf => {
+				const doc = leaf.getContainer().doc;
+				if (!this.windowDocuments.has(doc)) watchDocument(doc);
+			});
+		});
 		this.init();
 		const protection = this.dataManager.getWriteProtection();
 		if (protection) new Notice(dataSafetyMessage(protection, I18n.t("actionFailed")));
@@ -62,17 +80,16 @@ export default class StudyTimeStatisticsPlugin extends Plugin {
 	}
 
 	onunload() {
-		this.timeTracker?.unload();
+		void this.timeTracker?.unload();
 		this.noteStatsBarManager?.unload();
-		document.body.style.removeProperty("--sts-viz-base");
+		for (const doc of this.windowDocuments) doc.body.style.removeProperty("--sts-viz-base");
+		this.windowDocuments.clear();
 	}
 
-	public applyVisualizationAppearance(): void {
+	public applyVisualizationAppearance(target?: Document): void {
 		const appearance = this.dataManager.getVisualizationAppearance();
-		document.body.style.setProperty(
-			"--sts-viz-base",
-			appearance.colorMode === "custom" ? appearance.customColor : "var(--interactive-accent)"
-		);
+		const color = appearance.colorMode === "custom" ? appearance.customColor : "var(--interactive-accent)";
+		for (const doc of target ? [target] : this.windowDocuments) doc.body.style.setProperty("--sts-viz-base", color);
 	}
 
 	/**
@@ -83,7 +100,7 @@ export default class StudyTimeStatisticsPlugin extends Plugin {
 		this.setLanguage();
 		this.timeTracker = new TimeTracker(this, this.app, this._dataManager, this.dailyReadDataManager);
 		this._dataAnalyzer = new DataAnalyzer(this.app, this._dataManager);
-		this._focusDataAggregator = new FocusDataAggregator(this.app, this._dataManager, this.dailyReadDataManager);
+		this._focusDataAggregator = new FocusDataAggregator(this._dataManager);
 		this._studyAnalyticsService = new StudyAnalyticsService(this.app, this._dataManager);
 		this._backupService = new DataBackupService(this.app, this._dataManager, action => this.timeTracker?.withHistoryReplacement(action) ?? action());
 		this._dataManager.setMigrationBackup(snapshot => this._backupService.createBackupFromData(snapshot));

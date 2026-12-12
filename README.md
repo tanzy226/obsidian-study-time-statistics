@@ -6,7 +6,7 @@ See where your reading time goes without leaving Obsidian. Study Time Statistics
 
 The plugin keeps its records local, needs no account, and does not upload study data. You can review sessions, set goals, and optionally log how much you read.
 
-[Install](#installation) · [Open the dashboard](#open-the-dashboard) · [3.0.2 release notes](.github/release-notes/3.0.2.md) · [Release roadmap](ROADMAP.md)
+[Install](#installation) · [Open the dashboard](#open-the-dashboard) · [3.0.3 release notes](.github/release-notes/3.0.3.md) · [Release roadmap](ROADMAP.md)
 
 ![Actual Study Time Statistics analytics overview with private note details excluded](assets/analytics-overview-2026-10-02.png)
 
@@ -46,9 +46,13 @@ The plugin keeps its records local, needs no account, and does not upload study 
 - From **More → Reports**, select a date range and preview a locally generated summary. Download JSON, CSV, or Markdown, or copy the Markdown report. Note names are hidden by default; turn that option off only when you intend to include real paths in an export. Exports are saved by your browser/operating system and may contain private study times even when names are hidden.
 - The dashboard and its filters, maps, and tables adapt to narrower screens. Touch and page-visibility events also help the timer respond on mobile and in multi-window use.
 - Use the Command Palette to create a timestamped local backup or restore a backup. **More → Data management** checks for duplicate or invalid sessions and references to missing notes. Missing-note history is kept. Backup retention applies to recognized plugin backups, not other files stored nearby.
-- **Merge snapshot** under **More → Data management** combines compatible histories locally and requires a backup before writing changes. In 3.0.1, merge and session corrections stop if the plugin cannot reconcile the records safely. For example, older sessions may only store a total, not when each active interval occurred; 3.0.1 does not guess which day to change. Keep both snapshots if a merge is stopped.
+- **Merge snapshot** under **More → Data management** combines compatible histories locally and requires a backup before writing changes. Merges, edits and duplicate repairs stop if the plugin cannot reconcile the records safely. Keep both snapshots if a merge stops.
 
 ## Reading the numbers correctly
+
+- Weeks run from Monday to Sunday. The overview and goals include saved time from open sessions. Filters and reports use completed sessions and count only the time inside the selected dates.
+- Starting with 3.0.3, automatic sessions store the start time and duration of each active interval locally, even when Reading Coverage is off. For older sessions without pause details, hourly charts and partial-session reports estimate timing from the start time.
+- A PDF's total character count is unknown. Characters you enter still count toward reading volume but are excluded from estimates of unique characters, rereads and equivalent full passes.
 
 - **Open** means the plugin observed a note becoming active. **Average time per visit** is that note's tracked time divided by its open count; it is not the average of completed-session lengths.
 - **Tracked time** reflects time recorded while the note is active, subject to the focus setting and timing limits. Quiet study and leaving a window open can look similar; review or correct doubtful sessions rather than treating the timer as a measure of attention.
@@ -104,9 +108,10 @@ Before posting screenshots or logs, replace private note titles and paths with a
 ## Development
 
 ```bash
-npm install
-npm test
+npm ci
 npm run build
+npm test
+npm audit
 ```
 
 The production build generates `main.js`. A GitHub release must include `main.js`, `manifest.json`, and `styles.css`, with a tag matching the version in `manifest.json` exactly.
@@ -128,7 +133,7 @@ The codebase is derived from [AstraDev's open-source Obsidian time tracker](http
 
 Study Time Statistics（学习时间统计）记录 Obsidian 笔记和 PDF 的阅读时长与打开次数。你可以在笔记里查看即时统计，也可以在仪表盘里看趋势、热力图和库内排行，按日期或文件夹查找阅读记录。统计条可放在顶部、底部或隐藏，不改写笔记原文。
 
-3.0.1 重点保护已有记录：如果无法安全合并快照或修正会话，插件会停止操作，而不是改动无法核对的历史。[3.0.2](.github/release-notes/3.0.2.md) 只修复构建时的依赖安装，不改变计时或数据处理。见[完整中文说明](README_zh.md)。
+[3.0.3](.github/release-notes/3.0.3.md) 修正学习目标、跨天计时、周趋势和 PDF 重复阅读估算，并加强同步期间的写入保护和重复记录核对。见[完整中文说明](README_zh.md)。
 
 上方图片是 2026-10-02 从实际 Obsidian 界面直接裁切的截图，显示当时 **87 篇已读笔记、200 次打开、累计 3 小时 45 分钟**。截图来自当时尚未公开发布的 3.0.0 开发版；截取时公开最新版为 2.2.0，部分控件可能不同。公开图片仅展示汇总数据，没有笔记标题、路径、文件夹或正文。
 

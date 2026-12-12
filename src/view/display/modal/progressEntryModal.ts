@@ -140,7 +140,7 @@ export class ProgressEntryModal extends Modal {
 		}
 		this.saving = true;
 		try {
-			let characterCount = this.entry?.characterCount ?? 0;
+			let characterCount = 0;
 			if (file.extension.toLowerCase() === "md") {
 				characterCount = countReadableCharacters(await this.app.vault.cachedRead(file));
 			}

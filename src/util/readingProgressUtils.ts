@@ -29,7 +29,7 @@ export interface NoteProgressSummary {
 	totalActiveDuration: number;
 	estimatedCoveredCharacters: number;
 	totalReadCharacters: number;
-	repeatedCharacters: number;
+	repeatedCharacters?: number;
 	currentPosition?: number;
 	charactersPerMinute: number;
 	lastRecordedAt: number;
@@ -44,7 +44,9 @@ export function summarizeNoteProgress(entries: ReadingProgressEntry[]): NoteProg
 	}
 	return [...grouped.entries()].map(([filePath, noteEntries]) => {
 		const coverage = clampPercent(noteEntries.reduce((sum, entry) => sum + entry.percent, 0));
-		const characterCount = Math.max(0, ...noteEntries.map(entry => entry.characterCount));
+		// PDF length is unknown. Even an older record edited from Markdown
+		// may have inherited an unrelated character count.
+		const characterCount = /\.pdf$/i.test(filePath) ? 0 : noteEntries.reduce((max, entry) => Math.max(max, entry.characterCount), 0);
 		const totalActiveDuration = noteEntries.reduce((sum, entry) => sum + Math.max(0, entry.activeDuration), 0);
 		const estimatedCoveredCharacters = noteEntries.reduce((sum, entry) => {
 			return sum + readingCharacters(entry);
@@ -52,7 +54,7 @@ export function summarizeNoteProgress(entries: ReadingProgressEntry[]): NoteProg
 		const latestPositionEntry = [...noteEntries]
 			.filter(entry => entry.endPosition !== undefined)
 			.sort((a, b) => b.recordedAt - a.recordedAt)[0];
-		const uniqueCharacters = Math.min(characterCount, characterCount * coverage / 100);
+		const uniqueCharacters = Math.min(estimatedCoveredCharacters, characterCount * coverage / 100);
 		return {
 			filePath,
 			coverage,
@@ -61,10 +63,10 @@ export function summarizeNoteProgress(entries: ReadingProgressEntry[]): NoteProg
 			totalActiveDuration,
 			estimatedCoveredCharacters,
 			totalReadCharacters: estimatedCoveredCharacters,
-			repeatedCharacters: Math.max(0, estimatedCoveredCharacters - uniqueCharacters),
+			...(characterCount > 0 ? {repeatedCharacters: estimatedCoveredCharacters - uniqueCharacters} : {}),
 			...(latestPositionEntry?.endPosition !== undefined ? {currentPosition: latestPositionEntry.endPosition} : {}),
 			charactersPerMinute: totalActiveDuration > 0 ? estimatedCoveredCharacters / (totalActiveDuration / 60_000) : 0,
-			lastRecordedAt: Math.max(...noteEntries.map(entry => entry.recordedAt))
+			lastRecordedAt: noteEntries.reduce((max, entry) => Math.max(max, entry.recordedAt), 0)
 		};
 	});
 }
@@ -76,9 +78,10 @@ export function readingCharacters(entry: Pick<ReadingProgressEntry, "readCharact
 
 export interface ReadingIntakeSummary {
 	totalCharacters: number;
-	uniqueCharacters: number;
-	repeatedCharacters: number;
-	equivalentPasses: number;
+	uniqueCharacters?: number;
+	repeatedCharacters?: number;
+	equivalentPasses?: number;
+	unknownLengthNotes: number;
 	secondsPerThousandCharacters: number;
 	manualEntryCount: number;
 	estimatedEntryCount: number;
@@ -88,14 +91,19 @@ export interface ReadingIntakeSummary {
 export function summarizeReadingIntake(entries: ReadingProgressEntry[]): ReadingIntakeSummary {
 	const notes = summarizeNoteProgress(entries);
 	const totalCharacters = entries.reduce((sum, entry) => sum + readingCharacters(entry), 0);
-	const capacity = notes.reduce((sum, note) => sum + note.characterCount, 0);
-	const uniqueCharacters = notes.reduce((sum, note) => sum + Math.min(note.characterCount, note.characterCount * note.coverage / 100), 0);
+	const known = notes.filter(note => note.characterCount > 0);
+	const capacity = known.reduce((sum, note) => sum + note.characterCount, 0);
+	const measured = known.reduce((sum, note) => sum + note.totalReadCharacters, 0);
+	const repeatedCharacters = known.reduce((sum, note) => sum + (note.repeatedCharacters ?? 0), 0);
 	const totalDuration = entries.reduce((sum, entry) => sum + Math.max(0, entry.activeDuration), 0);
 	return {
 		totalCharacters,
-		uniqueCharacters,
-		repeatedCharacters: Math.max(0, totalCharacters - uniqueCharacters),
-		equivalentPasses: capacity > 0 ? totalCharacters / capacity : 0,
+		unknownLengthNotes: notes.length - known.length,
+		...(capacity > 0 ? {
+			uniqueCharacters: measured - repeatedCharacters,
+			repeatedCharacters,
+			equivalentPasses: measured / capacity
+		} : {}),
 		secondsPerThousandCharacters: totalCharacters > 0 ? totalDuration / 1000 / (totalCharacters / 1000) : 0,
 		manualEntryCount: entries.filter(entry => entry.measurement === "manual").length,
 		estimatedEntryCount: entries.filter(entry => entry.measurement !== "manual").length,

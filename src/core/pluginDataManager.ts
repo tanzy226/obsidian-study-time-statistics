@@ -4,11 +4,11 @@ import {StudySession} from "../interface/studySession";
 import {createLegacySessionId, createSessionId, isSafeStudyDuration, isSafeStudyInterval, isSafeStudyTimestamp, isStudySessionSource} from "../util/sessionUtils";
 import {ReadingProgressEntry, ReadingProgressInput} from "../interface/readingProgress";
 import {clampPercent, createProgressId} from "../util/readingProgressUtils";
-import {repairSessions} from "../util/dataHealth";
+import {repairSessions, SessionAggregate as Aggregate, summarizeSessionTotals as totalsFor} from "../util/dataHealth";
 import {DEFAULT_TRACKING_PRECISION, normalizeTrackingPrecision, TrackingPrecisionSettings} from "../util/trackingPrecision";
 import {createStudyEvent, latestEventsByEntity, legacySessionEvent, mergeStudyEvents, parseStudyEvent, StudyEvent} from "./studyEventEngine";
 import {normalizeVisualizationColor, normalizeVisualizationColorMode, VisualizationAppearance} from "../util/visualizationAppearance";
-import {localDateKey, splitDurationByLocalDay} from "../util/timeBuckets";
+import {isValidActiveIntervals, localDateKey, splitDurationByLocalDay, splitRecordedSessionByDay} from "../util/timeBuckets";
 import {DataSafetyError} from "./dataSafetyError";
 
 export const CURRENT_DATA_VERSION = 7;
@@ -133,6 +133,8 @@ function parseStudySession(value: unknown): StudySession | undefined {
 	const engagement = source.engagement;
 	return {
 		...base,
+		...(isValidActiveIntervals(source.activeIntervals, openedAt, closedAt, duration)
+			? {activeIntervals: source.activeIntervals.map(({start, duration}) => ({start, duration}))} : {}),
 		id: typeof source.id === "string" && source.id ? source.id : createLegacySessionId(base),
 		source: isStudySessionSource(source.source) ? source.source : "automatic",
 		createdAt: Math.max(0, finiteNumber(source.createdAt, openedAt)),
@@ -143,6 +145,13 @@ function parseStudySession(value: unknown): StudySession | undefined {
 		...(engagement === "interactive" || engagement === "quiet-study" || engagement === "uncertain" || engagement === "unclassified"
 			? {engagement}
 			: {engagement: "unclassified" as const})
+	};
+}
+
+function copySession(session: StudySession): StudySession {
+	return {
+		...session,
+		...(session.activeIntervals ? {activeIntervals: session.activeIntervals.map(interval => ({...interval}))} : {})
 	};
 }
 
@@ -261,10 +270,13 @@ export class PluginDataManager {
 	private data: PluginData = emptyPluginData();
 	private mutationQueue: Promise<void> = Promise.resolve();
 	private revision = 0;
+	private externalRevision = 0;
 	private readonly changeListeners = new Set<() => void>();
 	private runtimeDeviceId = "";
 	private writeProtection?: DataSafetyError;
 	private uncertainWrite = false;
+	private observedDataFile = false;
+	private lastStoredContent?: string;
 	private readonly protectedPaths = new Set<string>();
 	private beforeMigration?: BeforeWrite;
 
@@ -274,10 +286,17 @@ export class PluginDataManager {
 		try {
 			const loadedData: unknown = await this.plugin.loadData();
 			const dir = this.plugin.manifest?.dir;
-			if (loadedData == null && dir && await this.plugin.app.vault.adapter.exists(`${dir}/data.json`)) {
-				throw new DataSafetyError("unreadable");
+			if (loadedData == null) {
+				// A sync provider can temporarily move the file away during replacement.
+				// Never treat that window as a new installation.
+				if (this.observedDataFile || (dir && await this.plugin.app.vault.adapter.exists(`${dir}/data.json`))) {
+					this.observedDataFile = true;
+					throw new DataSafetyError("unreadable");
+				}
+				return null;
 			}
-			return loadedData ?? null;
+			this.observedDataFile = true;
+			return loadedData;
 		} catch (error) {
 			throw error instanceof DataSafetyError ? error : new DataSafetyError("unreadable", error);
 		}
@@ -289,13 +308,17 @@ export class PluginDataManager {
 			let raw: unknown;
 			try {
 				raw = await this.readStoredData();
+				const content = JSON.stringify(raw);
+				if (content === this.lastStoredContent) {
+					this.writeProtection = undefined;
+					return;
+				}
 				if (raw !== null) await this.validateImport(raw);
-				this.data = parsePluginData(raw);
-				this.writeProtection = undefined;
+				this.acceptStoredData(raw, content);
 			} catch (error) {
 				const reason = error instanceof DataSafetyError && error.reason === "future-version" ? "future-version" : "unreadable";
 				this.writeProtection = new DataSafetyError(reason, error);
-				if (reason === "unreadable" && asObject(raw)) this.data = parsePluginData(raw);
+				if (this.lastStoredContent === undefined && reason === "unreadable" && asObject(raw)) this.data = parsePluginData(raw);
 			}
 		});
 		this.mutationQueue = task.then(() => undefined, () => undefined);
@@ -304,6 +327,21 @@ export class PluginDataManager {
 
 	public getWriteProtection(): DataSafetyError | undefined {
 		return this.writeProtection;
+	}
+
+	private acceptStoredData(raw: unknown, content: string): void {
+		const externalChange = this.lastStoredContent !== undefined;
+		this.data = parsePluginData(raw);
+		this.lastStoredContent = content;
+		this.writeProtection = undefined;
+		if (externalChange) {
+			this.externalRevision++;
+			this.notifyChange();
+		}
+	}
+
+	public getExternalRevision(): number {
+		return this.externalRevision;
 	}
 
 	public setMigrationBackup(beforeWrite: BeforeWrite): void {
@@ -331,14 +369,20 @@ export class PluginDataManager {
 		const task = this.mutationQueue.then(async () => {
 			if (this.uncertainWrite) throw new DataSafetyError("write");
 			let raw: unknown;
+			let content: string;
 			try {
 				raw = await this.readStoredData();
-				if (raw !== null) await this.validateImport(raw);
+				content = JSON.stringify(raw);
+				if (raw !== null && this.lastStoredContent !== content) await this.validateImport(raw);
 				this.writeProtection = undefined;
 			} catch (error) {
 				const reason = error instanceof DataSafetyError && error.reason === "future-version" ? "future-version" : "unreadable";
 				this.writeProtection = new DataSafetyError(reason, error);
 				throw this.writeProtection;
+			}
+			if (this.lastStoredContent !== undefined && this.lastStoredContent !== content) {
+				this.acceptStoredData(raw, content);
+				throw new DataSafetyError("changed");
 			}
 			const candidate = parsePluginData(raw);
 			const originalContent = skipUnchanged ? canonicalData(candidate) : undefined;
@@ -347,36 +391,55 @@ export class PluginDataManager {
 			if (this.runtimeDeviceId) candidate.deviceId = this.runtimeDeviceId;
 			candidate.updatedAt = Math.max(Date.now(), candidate.updatedAt + 1);
 			const backup = beforeWrite ?? (raw !== null && asObject(raw)?.dataVersion !== CURRENT_DATA_VERSION ? this.beforeMigration : undefined);
-			if (backup) {
-				await this.validateImport(candidate);
-				await backup(structuredClone(raw ?? emptyPluginData()));
-				if (canonicalData(await this.readStoredData()) !== canonicalData(raw)) throw new DataSafetyError("changed");
+			await this.validateImport(candidate);
+			if (backup) await backup(structuredClone(raw ?? emptyPluginData()));
+			// Cover ordinary tracking and preference changes, not just backed-up writes.
+			// Obsidian's load/save API does not provide an atomic compare-and-swap.
+			const nextContent = JSON.stringify(candidate);
+			try {
+				const latest = await this.readStoredData();
+				const latestContent = JSON.stringify(latest);
+				if (latestContent !== content) {
+					if (latest !== null) await this.validateImport(latest);
+					this.acceptStoredData(latest, latestContent);
+					throw new DataSafetyError("changed");
+				}
+			} catch (error) {
+				if (error instanceof DataSafetyError && error.reason === "changed") throw error;
+				this.writeProtection = error instanceof DataSafetyError ? error : new DataSafetyError("unreadable", error);
+				throw this.writeProtection;
 			}
 			try {
 				await this.plugin.saveData(candidate);
-				if (backup && canonicalData(await this.readStoredData()) !== canonicalData(candidate)) throw new DataSafetyError("write");
+				this.observedDataFile = true;
+				if (JSON.stringify(await this.readStoredData()) !== nextContent) throw new DataSafetyError("write");
 			} catch (error) {
 				this.writeProtection = new DataSafetyError("write", error);
 				try {
-					this.uncertainWrite = canonicalData(await this.readStoredData()) !== canonicalData(raw);
+					this.uncertainWrite = JSON.stringify(await this.readStoredData()) !== content;
 				} catch {
 					this.uncertainWrite = true;
 				}
 				throw this.writeProtection;
 			}
 			this.data = candidate;
-			this.revision += 1;
-			for (const listener of this.changeListeners) {
-				try {
-					listener();
-				} catch (error) {
-					console.error("Study Time Statistics data-change listener failed", error);
-				}
-			}
+			this.lastStoredContent = nextContent;
+			this.notifyChange();
 			return result;
 		});
 		this.mutationQueue = task.then(() => undefined, () => undefined);
 		return task;
+	}
+
+	private notifyChange(): void {
+		this.revision += 1;
+		for (const listener of this.changeListeners) {
+			try {
+				listener();
+			} catch (error) {
+				console.error("Study Time Statistics data-change listener failed", error);
+			}
+		}
 	}
 
 	public getRevision(): number {
@@ -408,7 +471,7 @@ export class PluginDataManager {
 		const value = this.data.dailyData[date];
 		return value ? {
 			dailyReadData: {...value.dailyReadData},
-			sessions: value.sessions.map(session => ({...session}))
+			sessions: value.sessions.map(copySession)
 		} : undefined;
 	}
 
@@ -419,7 +482,7 @@ export class PluginDataManager {
 	public getAllDailyReadData(): Readonly<Record<string, DailyReadData>> {
 		return Object.fromEntries(Object.entries(this.data.dailyData).map(([date, value]) => [date, {
 			dailyReadData: Object.fromEntries(Object.entries(value.dailyReadData).map(([id, record]) => [id, {...record}])),
-			sessions: value.sessions.map(session => ({...session}))
+			sessions: value.sessions.map(copySession)
 		}]));
 	}
 
@@ -427,7 +490,7 @@ export class PluginDataManager {
 		await this.mutate(data => {
 			data.dailyData[date] = {
 				dailyReadData: {...value.dailyReadData},
-				sessions: value.sessions.map(session => ({...session}))
+				sessions: value.sessions.map(copySession)
 			};
 		});
 	}
@@ -436,29 +499,34 @@ export class PluginDataManager {
 		return this.mutate(data => {
 			this.checkWritablePath(filePath);
 			const current = data.readData[filePath];
+			// A coverage entry can predate the first tracked open of a note.
+			const progressIds = current ? undefined : new Set(data.progressEntries
+				.filter(entry => entry.filePath === filePath).map(entry => entry.fileId));
+			if (progressIds && progressIds.size > 1) throw new DataSafetyError("ambiguous");
 			const record: ReadRecord = {
-				fileId: current?.fileId ?? fileId,
+				fileId: current?.fileId ?? progressIds?.values().next().value ?? fileId,
 				filePath,
 				duration: current?.duration ?? 0,
 				openCount: (current?.openCount ?? 0) + 1,
-				firstOpenedAt: current?.firstOpenedAt ?? openedAt,
-				lastOpenedAt: openedAt
+				firstOpenedAt: Math.min(current?.firstOpenedAt ?? openedAt, openedAt),
+				lastOpenedAt: Math.max(current?.lastOpenedAt ?? openedAt, openedAt)
 			};
 			data.readData[filePath] = record;
 			return {...record};
 		});
 	}
 
-	public async addTrackedTime(filePath: string, fileId: string, elapsed: number, endedAt: number): Promise<void> {
+	public async addTrackedTime(filePath: string, fileId: string, elapsed: number, endedAt: number, revision = this.externalRevision): Promise<void> {
 		const safeElapsed = elapsed;
 		if (!isSafeStudyDuration(safeElapsed) || !isSafeStudyTimestamp(endedAt) || !isSafeStudyInterval(endedAt - safeElapsed, safeElapsed)) {
 			throw new DataSafetyError("invalid-snapshot");
 		}
 		if (safeElapsed < 1) return;
 		await this.mutate(data => {
+			if (revision !== this.externalRevision) throw new DataSafetyError("changed");
 			this.checkWritablePath(filePath);
-			const total = data.readData[filePath] ?? {fileId, filePath, duration: 0, openCount: 1};
-			total.fileId = fileId;
+			const total = data.readData[filePath];
+			if (!total || total.fileId !== fileId || !total.openCount) throw new DataSafetyError("changed");
 			total.filePath = filePath;
 			total.duration += safeElapsed;
 			data.readData[filePath] = total;
@@ -680,29 +748,17 @@ export class PluginDataManager {
 					|| latest.get(`session:${session.id}`)?.operation === "delete") throw new DataSafetyError("ambiguous");
 				this.assertSessionAttribution(data, session, true);
 			}
-			type SessionTotal = {duration: number; count: number; fileId: string; filePath: string};
-			const summarize = (sessions: StudySession[]) => {
-				const total = new Map<string, SessionTotal>();
-				const daily = new Map<string, Map<string, SessionTotal>>();
-				for (const session of sessions) {
-					const aggregate = total.get(session.fileId) ?? {duration: 0, count: 0, fileId: session.fileId, filePath: session.filePath};
-					aggregate.duration += session.duration;
-					aggregate.count++;
-					aggregate.filePath = session.filePath;
-					total.set(session.fileId, aggregate);
-					for (const slice of splitDurationByLocalDay(session.openedAt, session.duration)) {
-						const day = daily.get(slice.key) ?? new Map<string, SessionTotal>();
-						const point = day.get(session.fileId) ?? {duration: 0, count: 0, fileId: session.fileId, filePath: session.filePath};
-						point.duration += slice.duration;
-						point.filePath = session.filePath;
-						day.set(session.fileId, point);
-						daily.set(slice.key, day);
-					}
+			// A duplicate in the list does not prove that its time was counted twice.
+			// Reconcile every session on that note before changing any of its totals.
+			const affectedIds = new Set(affected.map(session => session.fileId));
+			const all = beforeSessions.filter(session => affectedIds.has(session.fileId));
+			for (const session of all) {
+				if (!this.canPlaceSession(session) || data.readData[session.filePath]?.fileId !== session.fileId) {
+					throw new DataSafetyError("ambiguous");
 				}
-				return {total, daily};
-			};
-			const before = summarize(affected);
-			const after = summarize(afterSessions.filter(session => (counts.get(session.id) ?? 0) > 1));
+			}
+			const before = totalsFor(all);
+			const after = totalsFor(afterSessions.filter(session => affectedIds.has(session.fileId)));
 
 			const totalsById = new Set<string>();
 			for (const record of Object.values(data.readData)) {
@@ -711,18 +767,22 @@ export class PluginDataManager {
 				if (totalsById.has(record.fileId)) throw new DataSafetyError("ambiguous");
 				totalsById.add(record.fileId);
 				const keptSessions = after.total.get(record.fileId);
-				if (record.duration < oldSessions.duration || record.openCount < oldSessions.count) throw new DataSafetyError("ambiguous");
-				record.duration = record.duration - oldSessions.duration + (keptSessions?.duration ?? 0);
-				record.openCount = record.openCount - oldSessions.count + (keptSessions?.count ?? 0);
+				if (!keptSessions || record.duration !== oldSessions.duration || record.openCount !== oldSessions.count) throw new DataSafetyError("ambiguous");
+				record.duration = keptSessions.duration;
+				record.openCount = keptSessions.count;
+				record.firstOpenedAt = keptSessions.first;
+				record.lastOpenedAt = keptSessions.last;
 			}
 
 			for (const [date, oldSessions] of before.daily) {
 				const daily = data.dailyData[date];
-				const keptSessions = after.daily.get(date) ?? new Map<string, SessionTotal>();
+				const keptSessions = after.daily.get(date) ?? new Map<string, Aggregate>();
 				for (const [fileId, previous] of oldSessions) {
 					const record = daily?.dailyReadData[fileId];
-					if (!record || record.duration < previous.duration) throw new DataSafetyError("ambiguous");
-					record.duration = record.duration - previous.duration + (keptSessions.get(fileId)?.duration ?? 0);
+					if (!record && previous.duration === 0) continue;
+					if (!record || record.duration !== previous.duration || record.openCount > previous.count) throw new DataSafetyError("ambiguous");
+					record.duration = keptSessions.get(fileId)?.duration ?? 0;
+					record.openCount = keptSessions.get(fileId)?.count ?? 0;
 				}
 			}
 			for (const daily of Object.values(data.dailyData)) daily.sessions = daily.sessions.filter(session => counts.get(session.id) === 1);
@@ -738,7 +798,7 @@ export class PluginDataManager {
 		return Object.values(this.data.dailyData)
 			.flatMap(day => day.sessions)
 			.sort((a, b) => b.openedAt - a.openedAt)
-			.map(session => ({...session}));
+			.map(copySession);
 	}
 
 	public getSession(id: string): StudySession | undefined {
@@ -746,16 +806,31 @@ export class PluginDataManager {
 		return session ? {...session} : undefined;
 	}
 
-	public async recordCompletedSession(session: StudySession): Promise<void> {
+	public async recordCompletedSession(session: StudySession, revision = this.externalRevision): Promise<void> {
 		if (!isIdentity(session.id) || !isIdentity(session.fileId) || !isIdentity(session.filePath)
-			|| !isSafeStudyInterval(session.openedAt, session.duration) || !isSafeStudyTimestamp(session.closedAt) || session.closedAt < session.openedAt) {
+			|| !isSafeStudyInterval(session.openedAt, session.duration) || !isSafeStudyTimestamp(session.closedAt) || session.closedAt < session.openedAt
+			|| (session.activeIntervals !== undefined && !isValidActiveIntervals(session.activeIntervals, session.openedAt, session.closedAt, session.duration))) {
 			throw new DataSafetyError("invalid-snapshot");
 		}
 		await this.mutate(data => {
+			if (revision !== this.externalRevision) throw new DataSafetyError("changed");
 			this.checkWritablePath(session.filePath);
 			const date = localDateKey(session.openedAt);
 			const daily = data.dailyData[date] ?? {dailyReadData: {}, sessions: []};
-			if (!daily.sessions.some(candidate => candidate.id === session.id)) daily.sessions.push({...session});
+			if (daily.sessions.some(candidate => candidate.id === session.id)) return;
+			const record = data.readData[session.filePath];
+			if (!record || record.fileId !== session.fileId || !record.openCount || record.duration < session.duration) {
+				throw new DataSafetyError("changed");
+			}
+			if (session.activeIntervals) {
+				for (const slice of splitRecordedSessionByDay(session)) {
+					if ((data.dailyData[slice.key]?.dailyReadData[session.fileId]?.duration ?? 0) < slice.duration) {
+						throw new DataSafetyError("changed");
+					}
+				}
+			}
+			this.adjustDailyOpenCount(daily, session, 1);
+			daily.sessions.push(copySession(session));
 			data.dailyData[date] = daily;
 			this.appendEvent(data, "session", session.id, "upsert", session.fileId, session);
 		});
@@ -801,12 +876,17 @@ export class PluginDataManager {
 				source: "manual",
 				updatedAt: Date.now()
 			};
+			if (existing.activeIntervals && input.openedAt === existing.openedAt && input.duration === existing.duration) {
+				updated.closedAt = existing.closedAt;
+			} else {
+				delete updated.activeIntervals;
+			}
 			this.removeSessionFromDay(data, existing.id);
 			this.applySessionDelta(data, existing, -1);
 			this.applySessionDelta(data, updated, 1);
 			this.addSessionToDay(data, updated);
 			this.appendEvent(data, "session", updated.id, "upsert", updated.fileId, updated);
-			return {...updated};
+			return copySession(updated);
 		}, beforeWrite, true);
 	}
 
@@ -850,6 +930,7 @@ export class PluginDataManager {
 	private canPlaceSession(session: StudySession): boolean {
 		if (!isSafeStudyInterval(session.openedAt, session.duration) || !isSafeStudyTimestamp(session.closedAt)
 			|| session.closedAt < session.openedAt || session.duration > session.closedAt - session.openedAt) return false;
+		if (session.activeIntervals !== undefined) return isValidActiveIntervals(session.activeIntervals, session.openedAt, session.closedAt, session.duration);
 		return session.duration === 0 || session.closedAt === session.openedAt + session.duration
 			|| (session.source === "automatic" && localDateKey(session.openedAt) === localDateKey(Math.max(session.openedAt, session.closedAt - 1)));
 	}
@@ -863,7 +944,7 @@ export class PluginDataManager {
 			|| !total || total.fileId !== session.fileId || total.duration < session.duration || total.openCount < 1) {
 			throw new DataSafetyError("ambiguous");
 		}
-		for (const slice of splitDurationByLocalDay(session.openedAt, session.duration)) {
+		for (const slice of splitRecordedSessionByDay(session)) {
 			const record = data.dailyData[slice.key]?.dailyReadData[session.fileId];
 			if (!record || record.duration < slice.duration || (record.filePath && record.filePath !== session.filePath)) throw new DataSafetyError("ambiguous");
 		}
@@ -880,7 +961,6 @@ export class PluginDataManager {
 		return this.mutate(data => {
 			const history = ({readData, dailyData, progressEntries, eventLog}: PluginData) => ({readData, dailyData, progressEntries, eventLog});
 			if (canonicalData(history(incoming)) === canonicalData(history(data))) return {eventsAdded: 0, sessionsAdded: 0, progressAdded: 0};
-			type Aggregate = {duration: number; count: number; fileId: string; filePath: string; first?: number; last?: number};
 			const uniqueSessions = (snapshot: PluginData): StudySession[] => {
 				const result = new Map<string, StudySession>();
 				for (const [date, day] of Object.entries(snapshot.dailyData)) for (const session of day.sessions) {
@@ -888,28 +968,6 @@ export class PluginDataManager {
 					result.set(session.id, {...session});
 				}
 				return [...result.values()];
-			};
-			const totalsFor = (sessions: StudySession[]) => {
-				const total = new Map<string, Aggregate>();
-				const daily = new Map<string, Map<string, Aggregate>>();
-				for (const session of sessions) {
-					const aggregate = total.get(session.fileId) ?? {duration: 0, count: 0, fileId: session.fileId, filePath: session.filePath, first: session.openedAt, last: session.openedAt};
-					aggregate.duration += session.duration;
-					aggregate.count++;
-					aggregate.filePath = session.filePath;
-					aggregate.first = Math.min(aggregate.first ?? session.openedAt, session.openedAt);
-					aggregate.last = Math.max(aggregate.last ?? session.openedAt, session.openedAt);
-					total.set(session.fileId, aggregate);
-					for (const slice of splitDurationByLocalDay(session.openedAt, session.duration)) {
-						const day = daily.get(slice.key) ?? new Map<string, Aggregate>();
-						const point = day.get(session.fileId) ?? {duration: 0, count: 0, fileId: session.fileId, filePath: session.filePath};
-						point.duration += slice.duration;
-						if (slice.key === localDateKey(session.openedAt)) point.count++;
-						day.set(session.fileId, point);
-						daily.set(slice.key, day);
-					}
-				}
-				return {total, daily};
 			};
 			const residualsFor = (snapshot: PluginData) => {
 				const sessionTotals = totalsFor(uniqueSessions(snapshot));
@@ -923,8 +981,8 @@ export class PluginDataManager {
 						filePath: record.filePath || path,
 						duration: Math.max(0, record.duration - (tracked?.duration ?? 0)),
 						count: Math.max(0, record.openCount - (tracked?.count ?? 0)),
-						...(record.firstOpenedAt !== undefined ? {first: record.firstOpenedAt} : {}),
-						...(record.lastOpenedAt !== undefined ? {last: record.lastOpenedAt} : {})
+						...(record.firstOpenedAt !== undefined && record.openCount > (tracked?.count ?? 0) ? {first: record.firstOpenedAt} : {}),
+						...(record.lastOpenedAt !== undefined && record.openCount > (tracked?.count ?? 0) ? {last: record.lastOpenedAt} : {})
 					};
 					total.set(record.fileId, residual);
 				}
@@ -945,7 +1003,7 @@ export class PluginDataManager {
 					daily.set(date, values);
 				}
 				for (const [date, points] of sessionTotals.daily) {
-					for (const id of points.keys()) if (!daily.get(date)?.has(id)) throw new DataSafetyError("ambiguous");
+					for (const [id, point] of points) if (point.duration > 0 && !daily.get(date)?.has(id)) throw new DataSafetyError("ambiguous");
 				}
 				return {total, daily};
 			};
@@ -1163,6 +1221,8 @@ export class PluginDataManager {
 				|| !isSafeStudyDuration(item.duration) || !isSafeStudyInterval(item.openedAt, item.duration)
 				|| (item.id !== undefined && !isIdentity(item.id))) return false;
 			if (item.closedAt !== undefined && (!isSafeStudyTimestamp(item.closedAt) || item.closedAt < item.openedAt)) return false;
+			if (item.activeIntervals !== undefined && (!isSafeStudyTimestamp(item.closedAt)
+				|| !isValidActiveIntervals(item.activeIntervals, item.openedAt, item.closedAt, item.duration))) return false;
 			return ["createdAt", "updatedAt", "firstInteractionAt", "lastInteractionAt"].every(key => item[key] === undefined || isSafeStudyTimestamp(item[key]));
 		};
 		const validProgress = (candidate: unknown): boolean => {
@@ -1190,8 +1250,16 @@ export class PluginDataManager {
 			}
 			if (Array.isArray(day.sessions) && day.sessions.some(session => !validSession(session))) throw new DataSafetyError("invalid-snapshot");
 		}
-		if (source.progressEntries !== undefined && (!Array.isArray(source.progressEntries) || source.progressEntries.some(entry => !validProgress(entry)))) {
-			throw new DataSafetyError("invalid-snapshot");
+		if (source.progressEntries !== undefined) {
+			if (!Array.isArray(source.progressEntries)) throw new DataSafetyError("invalid-snapshot");
+			const ids = new Set<string>();
+			for (const entry of source.progressEntries) {
+				if (!validProgress(entry)) throw new DataSafetyError("invalid-snapshot");
+				const id = asObject(entry)?.id;
+				if (typeof id !== "string") continue;
+				if (ids.has(id)) throw new DataSafetyError("ambiguous");
+				ids.add(id);
+			}
 		}
 		if (source.eventLog !== undefined) {
 			if (!Array.isArray(source.eventLog)) throw new DataSafetyError("invalid-snapshot");
@@ -1246,7 +1314,7 @@ export class PluginDataManager {
 	private addSessionToDay(data: PluginData, session: StudySession): void {
 		const date = localDateKey(session.openedAt);
 		const daily = data.dailyData[date] ?? {dailyReadData: {}, sessions: []};
-		daily.sessions.push({...session});
+		daily.sessions.push(copySession(session));
 		data.dailyData[date] = daily;
 	}
 
@@ -1254,6 +1322,16 @@ export class PluginDataManager {
 		for (const daily of Object.values(data.dailyData)) {
 			daily.sessions = daily.sessions.filter(session => session.id !== id);
 		}
+	}
+
+	// Call before insertion or after removal. Older files kept zero opens per
+	// day even when sessions were present; keep any extra legacy opens intact.
+	private adjustDailyOpenCount(day: DailyReadData, session: StudySession, direction: 1 | -1): void {
+		const {fileId, filePath} = session;
+		const record = day.dailyReadData[fileId] ?? {fileId, filePath, duration: 0, openCount: 0};
+		const existing = day.sessions.filter(item => item.fileId === fileId).length;
+		record.openCount = Math.max(existing + (direction === 1 ? 1 : 0), record.openCount + direction);
+		day.dailyReadData[fileId] = record;
 	}
 
 	private applySessionDelta(data: PluginData, session: StudySession, direction: 1 | -1): void {
@@ -1271,10 +1349,25 @@ export class PluginDataManager {
 		if (direction === 1) {
 			total.firstOpenedAt = Math.min(total.firstOpenedAt ?? session.openedAt, session.openedAt);
 			total.lastOpenedAt = Math.max(total.lastOpenedAt ?? session.openedAt, session.openedAt);
+		} else {
+			const remaining = Object.values(data.dailyData).flatMap(day => day.sessions.filter(item => item.fileId === session.fileId));
+			const bounds = totalsFor(remaining).total.get(session.fileId);
+			if (remaining.length === total.openCount || total.firstOpenedAt === session.openedAt) {
+				if (bounds?.first === undefined) delete total.firstOpenedAt;
+				else total.firstOpenedAt = bounds.first;
+			}
+			if (remaining.length === total.openCount || total.lastOpenedAt === session.openedAt) {
+				if (bounds?.last === undefined) delete total.lastOpenedAt;
+				else total.lastOpenedAt = bounds.last;
+			}
 		}
 		data.readData[session.filePath] = total;
 
-		for (const slice of splitDurationByLocalDay(session.openedAt, session.duration)) {
+		const start = localDateKey(session.openedAt);
+		const openedDay = data.dailyData[start] ?? {dailyReadData: {}, sessions: []};
+		this.adjustDailyOpenCount(openedDay, session, direction);
+		data.dailyData[start] = openedDay;
+		for (const slice of splitRecordedSessionByDay(session)) {
 			const daily = data.dailyData[slice.key] ?? {dailyReadData: {}, sessions: []};
 			const dailyRecord = daily.dailyReadData[session.fileId] ?? {
 				fileId: session.fileId,

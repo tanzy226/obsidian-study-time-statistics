@@ -12,6 +12,9 @@ export class NoteStatsBarManager {
 	private readonly dataManager: PluginDataManager;
 	private readonly plugin: StudyTimeStatisticsPlugin;
 	private extendedStats = new Map<string, NoteStudyRow>();
+	private fullBarVisible = false;
+	private stopped = false;
+	private refreshToken = 0;
 
 	constructor(plugin: StudyTimeStatisticsPlugin, app: App, dataManager: PluginDataManager) {
 		this.app = app;
@@ -19,22 +22,16 @@ export class NoteStatsBarManager {
 		this.plugin = plugin;
 		plugin.register(dataManager.onDidChange(() => this.render()));
 		plugin.registerEvent(app.workspace.on("layout-change", () => { this.render(); }));
-		plugin.registerEvent(app.workspace.on("file-open", () => { void this.refreshForVisibleNotes(); }));
-		plugin.registerEvent(app.workspace.on("active-leaf-change", () => { void this.refreshForVisibleNotes(); }));
+		plugin.registerEvent(app.workspace.on("file-open", () => this.render(true)));
+		plugin.registerEvent(app.workspace.on("active-leaf-change", () => this.render(true)));
 		plugin.registerInterval(window.setInterval(() => this.render(), 6000));
-		app.workspace.onLayoutReady(() => {
-			this.render();
-			void this.refreshExtendedStats();
-		});
+		app.workspace.onLayoutReady(() => this.render(true));
 	}
 
-	private async refreshForVisibleNotes(): Promise<void> {
-		this.render();
-		await this.refreshExtendedStats();
-	}
-
-	public render() {
+	public render(refresh = false) {
+		if (this.stopped) return;
 		const preferences = this.dataManager.getNoteBarPreferences();
+		let fullBarVisible = false;
 		for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
 			const view = leaf.view;
 			if (!(view instanceof MarkdownView) || !view.file) continue;
@@ -65,6 +62,7 @@ export class NoteStatsBarManager {
 				continue;
 			}
 			bar.removeAttribute("title");
+			fullBarVisible = true;
 			this.addMetric(bar, I18n.t("inlineAverageTime"), TimeUtils.getPreciseFormattedReadingTime(average));
 			this.addMetric(bar, I18n.t("inlineLongestSession"), TimeUtils.getPreciseFormattedReadingTime(extended?.longestSession || 0));
 			this.addMetric(bar, I18n.t("inlineActiveDays"), I18n.t("days", {count: extended?.activeDays || 0}));
@@ -81,6 +79,8 @@ export class NoteStatsBarManager {
 				});
 			}
 		}
+		if (fullBarVisible && (!this.fullBarVisible || refresh)) void this.refreshExtendedStats();
+		this.fullBarVisible = fullBarVisible;
 	}
 
 	private getScrollableNoteTarget(view: MarkdownView, host: HTMLElement): HTMLElement {
@@ -91,8 +91,10 @@ export class NoteStatsBarManager {
 	}
 
 	private async refreshExtendedStats() {
+		const token = ++this.refreshToken;
 		try {
 			const analytics = await this.plugin.studyAnalyticsService.analyze();
+			if (this.stopped || !this.fullBarVisible || token !== this.refreshToken) return;
 			this.extendedStats = new Map(analytics.notes.map(row => [row.filePath, row]));
 			this.render();
 		} catch (error) {
@@ -120,6 +122,10 @@ export class NoteStatsBarManager {
 	}
 
 	public unload() {
-		document.querySelectorAll(".study-time-statistics-note-bar").forEach(element => element.remove());
+		this.stopped = true;
+		this.app.workspace.iterateAllLeaves(leaf => {
+			leaf.view.containerEl.querySelectorAll(".study-time-statistics-note-bar").forEach(element => element.remove());
+		});
+		this.extendedStats.clear();
 	}
 }

@@ -5,14 +5,11 @@ import {TimeUtils} from "../../util/timeUtils";
 import I18n from "../../language/i18n";
 import {recentDayAxisLabel} from "../../util/chartUtils";
 import {adaptiveLevel, linearHeight} from "../../util/visualScale";
+import {dayKey, localDay} from "../../util/studyCalendar";
 
 interface Props {
 	plugin: StudyTimeStatisticsPlugin;
 	onSelect: (filePath: string) => void;
-}
-
-function localDateKey(date: Date) {
-	return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
 function shortName(path: string) {
@@ -72,11 +69,9 @@ export function StudyAnalyticsView({plugin, onSelect}: Props) {
 
 	const summary = data.summary;
 	const dailyMap = new Map(data.daily.map(point => [point.date, point]));
+	const today = new Date();
 	const last365 = Array.from({length: 365}, (_, offset) => {
-		const date = new Date();
-		date.setHours(0, 0, 0, 0);
-		date.setDate(date.getDate() - (364 - offset));
-		const key = localDateKey(date);
+		const key = dayKey(localDay(today, offset - 364));
 		return dailyMap.get(key) || {date: key, totalTime: 0, sessionCount: 0, noteCount: 0};
 	});
 	const last30 = last365.slice(-30);
